@@ -147,6 +147,9 @@ class RolePermissionSeeder extends Seeder
             // checklist can never sign it off (R2).
             'view control-functions', 'manage control-functions', 'import control-functions',
             'execute control-tasks', 'review control-tasks',
+            // Risk and control matrix (CR-05): importing the client's
+            // workbook is a platform act, as above.
+            'view racm', 'manage racm', 'import racm',
             // Investigations & consequence management (CR-04). Eleven, not
             // the ten the change request listed: 'view all investigations'
             // is oversight of ORDINARY cases only, and the confidential
@@ -247,6 +250,7 @@ class RolePermissionSeeder extends Seeder
             // register in one transaction and sits with the administrator,
             // alongside the other platform-level permissions.
             'import control-functions',
+            'import racm',
             // Case oversight stays with the System Administrator; the head
             // of control reaches a case the same way everyone else does —
             // by being named on it (11.4).
@@ -280,12 +284,13 @@ class RolePermissionSeeder extends Seeder
             // The two acts that make this role what it is.
             'approve investigation-reports', 'issue investigation-reports',
             // Sight of the wider control picture the report sits in.
-            'view controls', 'view exceptions',
+            'view racm', 'view controls', 'view exceptions',
             'view improvements', 'view dashboards', 'export reports',
         ]);
 
         Role::findOrCreate('Control Officer', 'web')->syncPermissions([
             'view controls', 'create controls', 'edit controls',
+            'view racm', 'manage racm',
             'view risks', 'create risks', 'edit risks', 'map risks',
             'view tests', 'execute tests', 'build test-scripts', 'rate controls',
             'view exceptions', 'create exceptions', 'remediate exceptions',
@@ -444,7 +449,7 @@ class RolePermissionSeeder extends Seeder
         ]);
 
         Role::findOrCreate('Line Manager', 'web')->syncPermissions([
-            'view controls', 'view risks', 'view tests', 'view exceptions',
+            'view racm', 'view controls', 'view risks', 'view tests', 'view exceptions',
             // CR-01: a line manager answers an escalation addressed to their
             // department.
             'respond exceptions',
@@ -474,7 +479,7 @@ class RolePermissionSeeder extends Seeder
         ]);
 
         Role::findOrCreate('Executive Viewer', 'web')->syncPermissions([
-            'view controls', 'view risks', 'view tests', 'view exceptions',
+            'view racm', 'view controls', 'view risks', 'view tests', 'view exceptions',
             'view compensating-controls', 'view spot-checks', 'view dashboards', 'export reports',
             'view frameworks', 'view obligations', 'view regulatory-changes',
             'view distributions', 'view campaigns', 'view attestations',

@@ -22,6 +22,8 @@ class RiskRequest extends FormRequest
         $maxLikelihood = $assessments->maxLevel($tenantId, 'likelihood');
         $maxImpact = $assessments->maxLevel($tenantId, 'impact');
 
+        $scored = $this->route('risk')?->inherent_rating !== null ? ['required'] : ['nullable'];
+
         return [
             'title' => ['required', 'string', 'max:255'],
             'description' => ['nullable', 'string'],
@@ -29,8 +31,10 @@ class RiskRequest extends FormRequest
             'category' => ['nullable', 'string', 'max:255'],
             // Bounds follow the tenant's configured scales, never a
             // hard-coded 5×5 grid (R1).
-            'inherent_likelihood' => ['required', 'integer', "between:1,{$maxLikelihood}"],
-            'inherent_impact' => ['required', 'integer', "between:1,{$maxImpact}"],
+            // A risk may be registered before anyone scores it (CR-05), but
+            // never half-scored, and an edit cannot erase a score.
+            'inherent_likelihood' => [...$scored, 'required_with:inherent_impact', 'integer', "between:1,{$maxLikelihood}"],
+            'inherent_impact' => [...$scored, 'required_with:inherent_likelihood', 'integer', "between:1,{$maxImpact}"],
             'risk_owner_id' => ['nullable', 'tenant_user'],
 
             'risk_category_id' => ['nullable', 'exists:risk_categories,id'],

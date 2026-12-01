@@ -15,6 +15,9 @@ trait GeneratesReference
 
         $last = static::withoutGlobalScopes()
             ->where($column, 'like', $stem.'%')
+            // A sub-series sharing the prefix (RSK-TP-001) is not in this run:
+            // read as a number it is 0, and the next reference collides.
+            ->where($column, 'not like', $stem.'%-%')
             ->when(auth()->user()?->tenant_id, fn ($q, $t) => $q->where('tenant_id', $t))
             ->orderByDesc('id')
             ->value($column);

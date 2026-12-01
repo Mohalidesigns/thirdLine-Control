@@ -25,7 +25,7 @@ export default function Gaps({ controlGaps = [], orphanControls = [] }) {
                         columns={[
                             { field: 'code', label: 'Code', render: (row) => <span className="font-mono text-xs">{row.code}</span> },
                             { field: 'title', label: 'Risk' },
-                            { field: 'inherent_rating', label: 'Inherent', render: (row) => <span className="badge badge-critical">{row.inherent_rating}</span> },
+                            { field: 'inherent_rating', label: 'Inherent', render: (row) => row.inherent_rating === null ? <span className="text-gray-400">Not assessed</span> : <span className="badge badge-critical">{row.inherent_rating}</span> },
                             { field: 'owner', label: 'Owner', render: (row) => row.owner?.name ?? '—' },
                         ]}
                         data={controlGaps}

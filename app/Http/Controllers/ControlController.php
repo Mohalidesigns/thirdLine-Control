@@ -7,9 +7,11 @@ use App\Models\BusinessProcess;
 use App\Models\Control;
 use App\Models\ControlCategory;
 use App\Models\ControlStakeholder;
+use App\Models\Entity;
 use App\Models\ImprovementAction;
 use App\Models\Investigation;
 use App\Models\InvestigationFinding;
+use App\Models\ItApplication;
 use App\Models\OrganisationUnit;
 use App\Models\User;
 use App\Services\ControlService;
@@ -131,6 +133,8 @@ class ControlController extends Controller
 
         $control->load([
             'category', 'process', 'unit', 'owner', 'creator', 'approver', 'returner:id,name',
+            'itApplications:id,name',
+            'legalEntities:id,legal_name',
             'versions.author', 'risks', 'testScripts.checkItems',
             // CR2-A: the structure panel and the stakeholders panel.
             'controlEntities.controlUnit:id,code,name',
@@ -202,7 +206,7 @@ class ControlController extends Controller
         $this->authorize('update', $control);
 
         return Inertia::render('Controls/Edit', [
-            'control' => $control,
+            'control' => $control->load('itApplications:id,name', 'legalEntities:id,legal_name'),
             ...$this->formOptions(),
         ]);
     }
@@ -299,6 +303,9 @@ class ControlController extends Controller
             'cosoComponents' => Control::COSO_COMPONENTS,
             'functionGroupings' => Control::FUNCTION_GROUPINGS,
             'controlLevels' => Control::CONTROL_LEVELS,
+            'keySpreadsheetOptions' => Control::KEY_SPREADSHEET,
+            'legalEntities' => Entity::where('status', 'active')->orderBy('legal_name')->get(['id', 'legal_name']),
+            'itApplications' => ItApplication::where('is_active', true)->orderBy('name')->pluck('name'),
         ];
     }
 }

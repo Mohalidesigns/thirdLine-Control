@@ -4,6 +4,8 @@ namespace App\Services;
 
 use App\Models\Control;
 use App\Models\ControlVersion;
+use App\Models\Entity;
+use App\Models\ItApplication;
 use App\Models\User;
 use App\Notifications\ControlApprovalNotification;
 use Illuminate\Support\Facades\DB;
@@ -26,6 +28,10 @@ class ControlService
     public function create(array $data, User $user): Control
     {
         return DB::transaction(function () use ($data, $user) {
+            $applications = $data['it_applications'] ?? null;
+            $entities = $data['legal_entities'] ?? null;
+            unset($data['it_applications'], $data['legal_entities']);
+
             $control = Control::create([
                 ...$data,
                 'control_ref' => Control::nextReference('CTL', false, 'control_ref'),
@@ -34,6 +40,8 @@ class ControlService
                 'created_by' => $user->id,
             ]);
 
+            $this->syncApplications($control, $applications);
+            $this->syncLegalEntities($control, $entities);
             $this->writeVersion($control, $user, 'Initial definition');
 
             return $control;
@@ -43,12 +51,18 @@ class ControlService
     /**
      * Amend a control: bumps the version, retains history (FR-1.7), and
      * sends an Active control back through maker-checker (FR-1.8).
+     * A bulk import passes $notify = false: hundreds of amendments must not
+     * become hundreds of emails.
      */
-    public function amend(Control $control, array $data, User $user, string $changeReason): Control
+    public function amend(Control $control, array $data, User $user, string $changeReason, bool $notify = true): Control
     {
         $wasActive = $control->status === 'Active';
 
         $control = DB::transaction(function () use ($control, $data, $user, $changeReason, $wasActive) {
+            $applications = $data['it_applications'] ?? null;
+            $entities = $data['legal_entities'] ?? null;
+            unset($data['it_applications'], $data['legal_entities']);
+
             $control->versions()
                 ->where('version_no', $control->current_version)
                 ->update(['effective_to' => now()->toDateString()]);
@@ -61,13 +75,15 @@ class ControlService
                 'approved_at' => $wasActive ? null : $control->approved_at,
             ]);
 
+            $this->syncApplications($control, $applications);
+            $this->syncLegalEntities($control, $entities);
             $this->writeVersion($control, $user, $changeReason);
 
             return $control;
         });
 
         // An amended active control is back in front of the checker.
-        if ($wasActive) {
+        if ($wasActive && $notify) {
             $this->notifyApprovers($control, $user);
         }
 
@@ -76,6 +92,7 @@ class ControlService
 
     public function submitForApproval(Control $control, ?User $by = null): Control
     {
+        $this->assertTestPlanned($control);
         $this->transition($control, 'Pending Approval', [
             'return_reason' => null,
             'returned_by' => null,
@@ -101,6 +118,7 @@ class ControlService
             ]);
         }
 
+        $this->assertTestPlanned($control);
         $this->transition($control, 'Active', [
             'approved_by' => $approver->id,
             'approved_at' => now(),
@@ -209,7 +227,8 @@ class ControlService
         $data = $template->only([
             'title', 'description', 'objective', 'type', 'nature',
             'category_id', 'coso_component', 'frequency', 'test_frequency',
-            'is_key_control', 'framework_refs', 'control_documentation',
+            'is_key_control', 'is_icfr', 'is_fraud_control', 'key_spreadsheet',
+            'framework_refs', 'control_documentation',
         ]);
 
         return $this->create($data, $user);
@@ -251,16 +270,58 @@ class ControlService
         });
     }
 
+    /** NULL leaves the list alone; an empty array clears it. */
+    private function syncApplications(Control $control, ?array $names): void
+    {
+        if ($names !== null) {
+            $control->itApplications()->sync(ItApplication::idsFor($names, (int) $control->tenant_id));
+        }
+    }
+
+    /**
+     * NULL leaves the scope alone; an empty array clears it.
+     *
+     * @param  array<int, int>|null  $ids
+     */
+    private function syncLegalEntities(Control $control, ?array $ids): void
+    {
+        if ($ids === null) {
+            return;
+        }
+
+        $owned = Entity::withoutGlobalScope('tenant')
+            ->where('tenant_id', $control->tenant_id)->whereIn('id', $ids)->pluck('id');
+
+        $control->legalEntities()->sync(
+            $owned->mapWithKeys(fn ($id) => [$id => ['tenant_id' => $control->tenant_id]])->all(),
+        );
+    }
+
+    /**
+     * CR-05: an ICFR control is never scheduled without a test frequency,
+     * so letting one go live without it would leave it silently untested.
+     */
+    private function assertTestPlanned(Control $control): void
+    {
+        if ($control->is_icfr && $control->testRhythm() === null) {
+            throw ValidationException::withMessages([
+                'test_frequency' => "{$control->control_ref} is a financial reporting control. Set how often it is tested before it can be approved.",
+            ]);
+        }
+    }
+
     private function writeVersion(Control $control, User $user, string $reason): ControlVersion
     {
         return $control->versions()->create([
             'version_no' => $control->current_version,
-            'payload' => $control->only([
+            'payload' => [...$control->only([
                 'title', 'description', 'objective', 'type', 'nature', 'category_id',
                 'coso_component', 'process_id', 'unit_id', 'department', 'owner_id',
                 'frequency', 'test_frequency', 'is_key_control',
+                'is_icfr', 'is_fraud_control', 'key_spreadsheet', 'owner_role',
                 'framework_refs', 'control_documentation', 'notes', 'status',
-            ]),
+            ]), 'it_applications' => $control->itApplications()->orderBy('name')->pluck('name')->all(),
+                'legal_entities' => $control->legalEntities()->withoutGlobalScope('tenant')->orderBy('legal_name')->pluck('legal_name')->all()],
             'effective_from' => now()->toDateString(),
             'changed_by' => $user->id,
             'change_reason' => $reason,

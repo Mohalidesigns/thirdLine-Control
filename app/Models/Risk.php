@@ -131,6 +131,12 @@ class Risk extends Model
             ->withTimestamps();
     }
 
+    /** Matrix rows this risk appears on (CR-05). */
+    public function racmLines(): HasMany
+    {
+        return $this->hasMany(RacmLine::class);
+    }
+
     /** Risks with no active mapped control — control gaps (FR-2.5). */
     public function scopeControlGaps(Builder $query): Builder
     {
@@ -148,20 +154,34 @@ class Risk extends Model
         return $query->where('appetite_breached', true);
     }
 
-    /** The current residual position, falling back to inherent when untested. */
-    public function currentScore(): float
+    /** Nobody has scored this risk: no inherent position and no residual one. */
+    public function scopeUnassessed(Builder $query): Builder
     {
-        return (float) ($this->residual_rating ?? $this->inherent_rating);
+        return $query->whereNull('inherent_rating')->whereNull('residual_rating');
+    }
+
+    /**
+     * The current residual position, falling back to inherent when untested.
+     * NULL when the risk has never been assessed — never zero, which would
+     * read as "well inside appetite".
+     */
+    public function currentScore(): ?float
+    {
+        $score = $this->residual_rating ?? $this->inherent_rating;
+
+        return $score === null ? null : (float) $score;
     }
 
     /** How far the residual position sits above the agreed target. */
     public function targetGap(): ?float
     {
-        if ($this->target_rating === null) {
+        $score = $this->currentScore();
+
+        if ($this->target_rating === null || $score === null) {
             return null;
         }
 
-        return round($this->currentScore() - (float) $this->target_rating, 2);
+        return round($score - (float) $this->target_rating, 2);
     }
 
     public function latestAssessment(string $type): ?RiskAssessment

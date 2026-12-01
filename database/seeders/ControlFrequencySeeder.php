@@ -51,6 +51,16 @@ class ControlFrequencySeeder extends Seeder
             'grace_days' => 2, 'trigger_event' => 'cbn_fx_sale', 'legacy_frequency' => 'Event-driven', 'sequence' => 90],
         ['code' => 'cbn_circular', 'label' => 'On a new CBN circular', 'cycle' => 'event', 'generation_mode' => 'event',
             'grace_days' => 5, 'trigger_event' => 'cbn_circular_published', 'legacy_frequency' => 'Event-driven', 'sequence' => 100],
+        // CR-05 (RACM). legacy_frequency is the nearest enum value, kept only
+        // for readers that know nothing else.
+        ['code' => 'every_2_days', 'label' => 'Every 2 days', 'cycle' => 'every_2_days', 'generation_mode' => 'scheduled',
+            'grace_days' => 1, 'legacy_frequency' => 'Daily', 'sequence' => 15],
+        ['code' => 'biennial', 'label' => 'Every 2 years', 'cycle' => 'biennial', 'generation_mode' => 'scheduled',
+            'grace_days' => 20, 'legacy_frequency' => 'Annual', 'sequence' => 62],
+        ['code' => 'triennial', 'label' => 'Every 3 years', 'cycle' => 'triennial', 'generation_mode' => 'scheduled',
+            'grace_days' => 20, 'legacy_frequency' => 'Annual', 'sequence' => 64],
+        ['code' => 'as_needed', 'label' => 'As needed', 'cycle' => 'event', 'generation_mode' => 'event',
+            'grace_days' => 5, 'trigger_event' => 'transaction_occurred', 'legacy_frequency' => 'Event-driven', 'sequence' => 85],
     ];
 
     /**
@@ -65,10 +75,15 @@ class ControlFrequencySeeder extends Seeder
     private const ALIASES = [
         'daily' => ['Daily'],
         'weekly' => ['Weekly'],
-        'monthly' => ['Monthly'],
-        'quarterly' => ['Quarterly', 'Quaterly'],
+        // A compound keeps its calendar floor; frequency_raw keeps the wording.
+        'monthly' => ['Monthly', 'As needed, monthly'],
+        'quarterly' => ['Quarterly', 'Quaterly', 'As needed, Quarterly'],
         'semiannual' => ['Semi-annual', 'Semi annual', 'bi-annually', 'biannually', 'twice annually', 'Half yearly'],
         'annual' => ['Annual', 'Yearly', 'Annually'],
+        'every_2_days' => ['Every 2 days', 'Every two days'],
+        'biennial' => ['Every 2 years', 'Every two years', 'Biennial', 'Biennially'],
+        'triennial' => ['Every 3 years', 'Every three years', 'Triennial'],
+        'as_needed' => ['As needed'],
         'observation' => ['Observation'],
         'on_request' => ['On request', 'Event-driven', 'As requested'],
         'cbn_fx_sale' => ['As per sales by CBN', 'As per sale by CBN'],

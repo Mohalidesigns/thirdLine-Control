@@ -77,6 +77,8 @@ use App\Http\Controllers\PolicyExceptionController;
 use App\Http\Controllers\PublicExceptionResponseController;
 use App\Http\Controllers\PushSubscriptionController;
 use App\Http\Controllers\PwaController;
+use App\Http\Controllers\RacmController;
+use App\Http\Controllers\RacmImportController;
 use App\Http\Controllers\RegulatoryChangeController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\ReportDefinitionController;
@@ -261,6 +263,33 @@ Route::middleware('auth')->group(function () {
             Route::post('control-function-imports/{controlFunctionImport}/commit', [ControlFunctionImportController::class, 'commit'])->name('control-functions.import.commit');
             Route::delete('control-function-imports/{controlFunctionImport}', [ControlFunctionImportController::class, 'discard'])->name('control-functions.import.discard');
         });
+    });
+
+    // ── Risk and control matrix (CR-05) ──────────────────────────────
+    // One commit creates hundreds of draft controls and risks, so importing
+    // sits with the administrator, as the checklist import does.
+    Route::middleware(['feature:racm', 'permission:view racm'])->group(function () {
+        Route::get('racm', [RacmController::class, 'index'])->name('racm.index');
+        Route::get('racm/export', [RacmController::class, 'export'])
+            ->middleware('permission:export reports')->name('racm.export');
+
+        Route::middleware('permission:manage racm')->group(function () {
+            Route::get('racm/options', [RacmController::class, 'options'])->name('racm.options');
+            Route::post('racm/lines', [RacmController::class, 'store'])->name('racm.lines.store');
+            Route::put('racm/lines/{racmLine}', [RacmController::class, 'update'])->name('racm.lines.update');
+            Route::delete('racm/lines/{racmLine}', [RacmController::class, 'destroy'])->name('racm.lines.destroy');
+        });
+    });
+
+    Route::middleware(['feature:racm', 'permission:import racm'])->group(function () {
+        Route::get('racm-imports', [RacmImportController::class, 'index'])->name('racm.import.index');
+        Route::post('racm-imports', [RacmImportController::class, 'store'])->name('racm.import.store');
+        Route::patch('racm-imports/{racmImport}/rows/{row}', [RacmImportController::class, 'decide'])
+            ->scopeBindings()->name('racm.import.decide');
+        Route::patch('racm-imports/{racmImport}/account-entities', [RacmImportController::class, 'scope'])->name('racm.import.scope');
+        Route::post('racm-imports/{racmImport}/recheck', [RacmImportController::class, 'recheck'])->name('racm.import.recheck');
+        Route::post('racm-imports/{racmImport}/commit', [RacmImportController::class, 'commit'])->name('racm.import.commit');
+        Route::delete('racm-imports/{racmImport}', [RacmImportController::class, 'discard'])->name('racm.import.discard');
     });
 
     // ── Internal control structure (CR2-A) ───────────────────────────

@@ -22,7 +22,7 @@ class ControlFrequency extends Model
 
     public const CYCLES = [
         'daily', 'weekly', 'monthly', 'quarterly', 'semiannual', 'annual',
-        'continuous', 'event',
+        'continuous', 'event', 'every_2_days', 'biennial', 'triennial',
     ];
 
     public const GENERATION_MODES = ['scheduled', 'continuous', 'event'];

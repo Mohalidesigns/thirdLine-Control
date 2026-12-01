@@ -3,7 +3,7 @@ import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, useForm } from '@inertiajs/react';
 import ControlForm from './Form';
 
-export default function Edit({ control, categories, processes, units, users, types, natures, frequencies, cosoComponents, functionGroupings, controlLevels }) {
+export default function Edit({ control, categories, processes, units, users, types, natures, frequencies, cosoComponents, functionGroupings, controlLevels, keySpreadsheetOptions, itApplications, legalEntities }) {
     const form = useForm({
         title: control.title ?? '',
         objective: control.objective ?? '',
@@ -15,6 +15,12 @@ export default function Edit({ control, categories, processes, units, users, typ
         frequency: control.frequency,
         test_frequency: control.test_frequency,
         is_key_control: !!control.is_key_control,
+        is_icfr: !!control.is_icfr,
+        is_fraud_control: control.is_fraud_control,
+        key_spreadsheet: control.key_spreadsheet,
+        owner_role: control.owner_role ?? '',
+        legal_entities: (control.legal_entities ?? []).map((e) => e.id),
+        it_applications: (control.it_applications ?? []).map((a) => a.name),
         library_level: control.library_level ?? 'entity',
         function_grouping: control.function_grouping,
         control_level: control.control_level,
@@ -55,7 +61,7 @@ export default function Edit({ control, categories, processes, units, users, typ
                 submitLabel="Save amendment"
                 controlRef={control.control_ref}
                 requireChangeReason
-                {...{ categories, processes, units, users, types, natures, frequencies, cosoComponents, functionGroupings, controlLevels }}
+                {...{ categories, processes, units, users, types, natures, frequencies, cosoComponents, functionGroupings, controlLevels, keySpreadsheetOptions, itApplications, legalEntities }}
             />
         </AuthenticatedLayout>
     );

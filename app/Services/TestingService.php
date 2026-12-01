@@ -23,7 +23,7 @@ class TestingService
     ) {}
 
     /**
-     * Generate scheduled test instances from each active control's frequency
+     * Generate scheduled test instances from each active control's test rhythm
      * (FR-3.4). Idempotent: the (control_id, scope_key, period_label,
      * frequency_id) unique key means re-running never duplicates an instance.
      *
@@ -42,7 +42,10 @@ class TestingService
             ->where('status', 'Active')
             ->where('is_template', false)
             ->where('is_control_function', false)
-            ->where('frequency', '!=', 'Event-driven')
+            // The test frequency decides, not how often the control runs.
+            // Mirrors Control::testRhythm(), which has the final word.
+            ->where(fn ($q) => $q->whereNotNull('test_frequency')
+                ->orWhere(fn ($w) => $w->where('is_icfr', false)->where('frequency', '!=', 'Event-driven')))
             ->with('testScripts')
             ->chunkById(100, function ($controls) use ($asOf, &$created) {
                 foreach ($controls as $control) {
@@ -57,7 +60,13 @@ class TestingService
 
     public function createInstanceForPeriod(Control $control, CarbonImmutable $asOf): ?TestInstance
     {
-        [$label, $start, $end] = $this->periodFor($control->frequency, $asOf);
+        $rhythm = $control->testRhythm();
+
+        if ($rhythm === null) {
+            return null;
+        }
+
+        [$label, $start, $end] = $this->periodFor($rhythm, $asOf);
 
         $exists = TestInstance::withoutGlobalScopes()
             ->where('control_id', $control->id)

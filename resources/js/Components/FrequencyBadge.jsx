@@ -19,6 +19,9 @@ const CYCLE_TONES = {
     quarterly: 'violet',
     semiannual: 'violet',
     annual: 'slate',
+    every_2_days: 'red',
+    biennial: 'slate',
+    triennial: 'slate',
     continuous: 'emerald',
     event: 'amber',
 };
@@ -30,6 +33,9 @@ const CYCLE_ICONS = {
     quarterly: CalendarRange,
     semiannual: CalendarRange,
     annual: CalendarClock,
+    every_2_days: CalendarDays,
+    biennial: CalendarClock,
+    triennial: CalendarClock,
     continuous: Eye,
     event: Zap,
 };

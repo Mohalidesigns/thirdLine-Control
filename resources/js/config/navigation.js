@@ -129,6 +129,8 @@ const NAVIGATION = [
         icon: ShieldCheck,
         children: [
             { label: 'Control Library', to: 'controls.index', match: '/controls', icon: BookOpen },
+            { label: 'Risk & Control Matrix', to: 'racm.index', match: '/racm', icon: LayoutGrid, feature: 'racm', permission: 'view racm' },
+            { label: 'RACM Import', to: 'racm.import.index', match: '/racm-imports', icon: Upload, feature: 'racm', permission: 'import racm' },
             { label: 'Control Testing', to: 'test-instances.index', match: '/test-instances', icon: FlaskConical },
             { label: 'Test Scripts', to: 'test-scripts.index', match: '/test-scripts', icon: ClipboardList, allowedRoles: CONTROL_FUNCTION },
             { label: 'Spot Checks', to: 'spot-checks.index', match: '/spot-checks', icon: Search, allowedRoles: CONTROL_FUNCTION },

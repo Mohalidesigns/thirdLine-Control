@@ -160,6 +160,12 @@ class FrequencyResolver
                 $asOf->month <= 6 ? $asOf->startOfYear() : $asOf->setMonth(7)->startOfMonth(),
                 $asOf->month <= 6 ? $asOf->setMonth(6)->endOfMonth() : $asOf->endOfYear()],
             'annual' => [(string) $asOf->year, $asOf->startOfYear(), $asOf->endOfYear()],
+            // CR-05 multi-period rhythms. Anchors are fixed calendar points
+            // (even years; years divisible by three; days counted from
+            // 1970-01-01) so a re-run always lands in the same period.
+            'every_2_days' => $this->twoDayPeriod($asOf),
+            'biennial' => $this->multiYearPeriod($asOf, 2),
+            'triennial' => $this->multiYearPeriod($asOf, 3),
             // An observation rolls into a fresh instance every month so the
             // register has something to report on, but the officer records
             // against it continuously (§C.5).
@@ -172,6 +178,25 @@ class FrequencyResolver
             // is where an unknown frequency is caught (resolveOrFail).
             default => [$asOf->format('M-Y'), $asOf->startOfMonth(), $asOf->endOfMonth()],
         };
+    }
+
+    /** @return array{0: string, 1: CarbonImmutable, 2: CarbonImmutable} */
+    private function multiYearPeriod(CarbonImmutable $asOf, int $years): array
+    {
+        $first = $asOf->year - ($asOf->year % $years);
+        $last = $first + $years - 1;
+
+        return ["{$first}-{$last}", $asOf->setDate($first, 1, 1)->startOfDay(), $asOf->setDate($last, 12, 31)->endOfDay()];
+    }
+
+    /** @return array{0: string, 1: CarbonImmutable, 2: CarbonImmutable} */
+    private function twoDayPeriod(CarbonImmutable $asOf): array
+    {
+        // The calendar date read as UTC, so a DST shift cannot move the pair.
+        $day = intdiv((int) CarbonImmutable::parse($asOf->toDateString(), 'UTC')->timestamp, 86400);
+        $start = $asOf->startOfDay()->subDays($day % 2);
+
+        return ['2D-'.$start->format('Y-m-d'), $start, $start->addDay()->endOfDay()];
     }
 
     // ── Catalogue loading ────────────────────────────────────────────

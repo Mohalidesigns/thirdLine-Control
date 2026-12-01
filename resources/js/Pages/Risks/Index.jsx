@@ -24,7 +24,7 @@ const BAND_CLASSES = {
 };
 
 function ScoreBadge({ score, band }) {
-    if (score === null || score === undefined) return <span className="text-gray-400">—</span>;
+    if (score === null || score === undefined) return <span className="text-gray-400">Not assessed</span>;
 
     const rounded = Math.round(Number(score) * 10) / 10;
 
@@ -93,6 +93,8 @@ export default function Index({
             render: (row) =>
                 row.appetite_breached ? (
                     <span className="badge badge-critical">Outside</span>
+                ) : row.inherent_rating === null && row.residual_rating === null ? (
+                    <span className="text-gray-400">Not assessed</span>
                 ) : (
                     <span className="badge badge-low">Within</span>
                 ),
@@ -148,7 +150,7 @@ export default function Index({
             />
 
             <div className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-4">
-                <StatCard icon={Activity} title="Active risks" value={stats.total ?? 0} color="primary" />
+                <StatCard icon={Activity} title="Active risks" value={stats.total ?? 0} subtitle={stats.unassessed ? `${stats.unassessed} not assessed` : undefined} color="primary" />
                 <StatCard icon={AlertTriangle}
                     title="Outside appetite"
                     value={stats.breaching ?? 0}
@@ -184,7 +186,9 @@ export default function Index({
                         label: 'Owner',
                         options: owners.map((o) => ({ value: o.id, label: o.name })),
                     },
-                    { name: 'band', type: 'select', label: 'Band', options: bands },
+                    { name: 'band', type: 'select', label: 'Band',
+                        options: [...bands.map((b) => ({ value: b, label: b })), { value: 'Unassessed', label: 'Not assessed' }],
+                    },
                     { name: 'category', type: 'select', label: 'Legacy category', options: categories },
                     { name: 'breach_only', type: 'checkbox', label: 'Outside appetite' },
                     { name: 'emerging_only', type: 'checkbox', label: 'Emerging only' },
@@ -225,8 +229,8 @@ function CreateModal({ show, onClose, riskCategories, entities, owners }) {
         risk_source: 'internal',
         velocity: 'Medium',
         is_emerging: false,
-        inherent_likelihood: 3,
-        inherent_impact: 3,
+        inherent_likelihood: null,
+        inherent_impact: null,
     });
 
     const submit = (event) => {
@@ -290,11 +294,12 @@ function CreateModal({ show, onClose, riskCategories, entities, owners }) {
 
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
                     <div>
-                        <InputLabel value="Likelihood" required />
+                        <InputLabel value="Likelihood" />
                         <SelectInput
-                            value={form.data.inherent_likelihood}
-                            onChange={(e) => form.setData('inherent_likelihood', Number(e.target.value))}
+                            value={form.data.inherent_likelihood ?? ''}
+                            onChange={(e) => form.setData('inherent_likelihood', e.target.value === '' ? null : Number(e.target.value))}
                         >
+                            <option value="">Not assessed</option>
                             {[1, 2, 3, 4, 5].map((n) => (
                                 <option key={n} value={n}>
                                     {n}
@@ -304,8 +309,12 @@ function CreateModal({ show, onClose, riskCategories, entities, owners }) {
                         <InputError message={form.errors.inherent_likelihood} className="mt-1" />
                     </div>
                     <div>
-                        <InputLabel value="Impact" required />
-                        <SelectInput value={form.data.inherent_impact} onChange={(e) => form.setData('inherent_impact', Number(e.target.value))}>
+                        <InputLabel value="Impact" />
+                        <SelectInput
+                            value={form.data.inherent_impact ?? ''}
+                            onChange={(e) => form.setData('inherent_impact', e.target.value === '' ? null : Number(e.target.value))}
+                        >
+                            <option value="">Not assessed</option>
                             {[1, 2, 3, 4, 5].map((n) => (
                                 <option key={n} value={n}>
                                     {n}

@@ -24,6 +24,7 @@ class DistributionService
     private const INHERITED_FIELDS = [
         'title', 'description', 'objective', 'type', 'nature', 'category_id',
         'coso_component', 'frequency', 'test_frequency', 'is_key_control',
+        'is_icfr', 'is_fraud_control', 'key_spreadsheet',
         'function_grouping', 'control_level', 'control_documentation',
     ];
 

@@ -4,7 +4,7 @@ import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, useForm } from '@inertiajs/react';
 import ControlForm from './Form';
 
-export default function Create({ nextRef, categories, processes, units, users, types, natures, frequencies, cosoComponents, functionGroupings, controlLevels }) {
+export default function Create({ nextRef, categories, processes, units, users, types, natures, frequencies, cosoComponents, functionGroupings, controlLevels, keySpreadsheetOptions, itApplications, legalEntities }) {
     const form = useForm({
         title: '',
         objective: '',
@@ -16,6 +16,12 @@ export default function Create({ nextRef, categories, processes, units, users, t
         frequency: 'Monthly',
         test_frequency: null,
         is_key_control: false,
+        is_icfr: false,
+        is_fraud_control: null,
+        key_spreadsheet: null,
+        owner_role: '',
+        legal_entities: [],
+        it_applications: [],
         library_level: 'entity',
         function_grouping: null,
         control_level: null,
@@ -60,7 +66,7 @@ export default function Create({ nextRef, categories, processes, units, users, t
                 onSubmit={submit}
                 submitLabel="Create Control"
                 controlRef={nextRef}
-                {...{ categories, processes, units, users, types, natures, frequencies, cosoComponents, functionGroupings, controlLevels }}
+                {...{ categories, processes, units, users, types, natures, frequencies, cosoComponents, functionGroupings, controlLevels, keySpreadsheetOptions, itApplications, legalEntities }}
             />
         </AuthenticatedLayout>
     );

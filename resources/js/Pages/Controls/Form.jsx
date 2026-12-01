@@ -7,6 +7,8 @@ import RichTextEditor from '@/Components/RichTextEditor';
 import SelectInput from '@/Components/SelectInput';
 import TextArea from '@/Components/TextArea';
 import TextInput from '@/Components/TextInput';
+import { X } from 'lucide-react';
+import { useState } from 'react';
 
 /**
  * Shared control form used by Create and Edit, structured per the
@@ -28,6 +30,9 @@ export default function ControlForm({
     cosoComponents = [],
     functionGroupings = [],
     controlLevels = [],
+    keySpreadsheetOptions = [],
+    itApplications = [],
+    legalEntities = [],
     requireChangeReason = false,
 }) {
     const { data, setData, processing, errors } = form;
@@ -210,16 +215,88 @@ export default function ControlForm({
 
             <div className="card">
                 <div className="card-header">
+                    <h3 className="text-sm font-semibold">Financial Reporting (ICFR)</h3>
+                </div>
+                <div className="card-body space-y-4">
+                    <label className="flex items-center gap-2">
+                        <Checkbox checked={!!data.is_icfr} onChange={(e) => setData('is_icfr', e.target.checked)} />
+                        <span className="text-sm text-[var(--color-text-primary)]">
+                            Control over financial reporting — in scope for the risk and control matrix
+                        </span>
+                    </label>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                            <InputLabel htmlFor="is_fraud_control" value="Fraud control" />
+                            <SelectInput
+                                id="is_fraud_control"
+                                value={data.is_fraud_control === null || data.is_fraud_control === undefined ? '' : data.is_fraud_control ? '1' : '0'}
+                                onChange={(e) => setData('is_fraud_control', e.target.value === '' ? null : e.target.value === '1')}
+                            >
+                                <option value="">Not answered</option>
+                                <option value="1">Yes</option>
+                                <option value="0">No</option>
+                            </SelectInput>
+                            <InputError message={errors.is_fraud_control} className="mt-1" />
+                        </div>
+                        <div>
+                            <InputLabel htmlFor="key_spreadsheet" value="Key spreadsheet" />
+                            <SelectInput id="key_spreadsheet" value={data.key_spreadsheet ?? ''} onChange={(e) => setData('key_spreadsheet', e.target.value || null)}>
+                                <option value="">Not answered</option>
+                                {keySpreadsheetOptions.map((o) => <option key={o} value={o}>{o}</option>)}
+                            </SelectInput>
+                            <InputError message={errors.key_spreadsheet} className="mt-1" />
+                        </div>
+                    </div>
+                    {legalEntities.length > 0 && (
+                        <fieldset>
+                            <legend className="form-label">Legal entities</legend>
+                            <div className="mt-1 flex flex-wrap gap-x-6 gap-y-2">
+                                {legalEntities.map((entity) => (
+                                    <label key={entity.id} className="flex items-center gap-2 text-sm">
+                                        <Checkbox
+                                            checked={(data.legal_entities ?? []).includes(entity.id)}
+                                            onChange={(e) =>
+                                                setData(
+                                                    'legal_entities',
+                                                    e.target.checked
+                                                        ? [...(data.legal_entities ?? []), entity.id]
+                                                        : (data.legal_entities ?? []).filter((id) => id !== entity.id),
+                                                )
+                                            }
+                                        />
+                                        {entity.legal_name}
+                                    </label>
+                                ))}
+                            </div>
+                            <InputError message={errors.legal_entities} className="mt-1" />
+                        </fieldset>
+                    )}
+                    <ApplicationPicker
+                        value={data.it_applications ?? []}
+                        options={itApplications}
+                        onChange={(names) => setData('it_applications', names)}
+                        error={errors.it_applications}
+                    />
+                </div>
+            </div>
+
+            <div className="card">
+                <div className="card-header">
                     <h3 className="text-sm font-semibold">Assessment Schedule</h3>
                 </div>
                 <div className="card-body">
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <div>
-                            <InputLabel htmlFor="test_frequency" value="Test Frequency" />
+                            <InputLabel htmlFor="test_frequency" value="Test Frequency" required={!!data.is_icfr} />
                             <SelectInput id="test_frequency" value={data.test_frequency ?? ''} onChange={(e) => setData('test_frequency', e.target.value || null)}>
                                 <option value="">Select test frequency…</option>
                                 {frequencies.map((f) => <option key={f} value={f}>{f}</option>)}
                             </SelectInput>
+                            <p className="mt-1 text-xs text-gray-400">
+                                {data.is_icfr
+                                    ? 'How often the control is tested, not how often it runs.'
+                                    : 'Left blank, the control is tested as often as it runs.'}
+                            </p>
                             <InputError message={errors.test_frequency} className="mt-1" />
                         </div>
                         <div>
@@ -244,6 +321,17 @@ export default function ControlForm({
                             {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
                         </SelectInput>
                         <InputError message={errors.owner_id} className="mt-1" />
+                    </div>
+
+                    <div>
+                        <InputLabel htmlFor="owner_role" value="Owner role or team" />
+                        <TextInput
+                            id="owner_role"
+                            value={data.owner_role ?? ''}
+                            onChange={(e) => setData('owner_role', e.target.value)}
+                            placeholder="e.g., Head, Financial Reporting"
+                        />
+                        <InputError message={errors.owner_role} className="mt-1" />
                     </div>
 
                     <div>
@@ -294,5 +382,59 @@ export default function ControlForm({
                 <PrimaryButton disabled={processing}>{submitLabel}</PrimaryButton>
             </div>
         </form>
+    );
+}
+
+/** Pick known applications or type a new one; Enter or comma adds it. */
+function ApplicationPicker({ value, options, onChange, error }) {
+    const [draft, setDraft] = useState('');
+
+    const add = () => {
+        const names = draft.split(',').map((n) => n.trim()).filter(Boolean);
+        const seen = new Set(value.map((n) => n.toLowerCase()));
+        const fresh = names.filter((n) => !seen.has(n.toLowerCase()) && seen.add(n.toLowerCase()));
+        if (fresh.length) onChange([...value, ...fresh]);
+        setDraft('');
+    };
+
+    return (
+        <div>
+            <InputLabel htmlFor="it_applications" value="IT applications" />
+            <TextInput
+                id="it_applications"
+                list="it-application-options"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onBlur={add}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ',') {
+                        e.preventDefault();
+                        add();
+                    }
+                }}
+                placeholder="Type a system name and press Enter"
+            />
+            <datalist id="it-application-options">
+                {options.map((name) => <option key={name} value={name} />)}
+            </datalist>
+            {value.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                    {value.map((name) => (
+                        <span key={name} className="badge badge-status-draft">
+                            {name}
+                            <button
+                                type="button"
+                                className="ml-1"
+                                aria-label={`Remove ${name}`}
+                                onClick={() => onChange(value.filter((n) => n !== name))}
+                            >
+                                <X className="h-3 w-3" strokeWidth={2} />
+                            </button>
+                        </span>
+                    ))}
+                </div>
+            )}
+            <InputError message={error} className="mt-1" />
+        </div>
     );
 }

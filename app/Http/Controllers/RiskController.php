@@ -52,7 +52,7 @@ class RiskController extends Controller
             ->when($request->risk_category_id, fn ($q, $c) => $q->where('risk_category_id', $c))
             ->when($request->entity_id, fn ($q, $e) => $q->where('entity_id', $e))
             ->when($request->owner_id, fn ($q, $o) => $q->where('risk_owner_id', $o))
-            ->when($request->band, fn ($q, $b) => $q->where('current_rating_band', $b))
+            ->when($request->band, fn ($q, $b) => $b === 'Unassessed' ? $q->unassessed() : $q->where('current_rating_band', $b))
             ->when($request->boolean('breach_only'), fn ($q) => $q->where('appetite_breached', true))
             ->when($request->boolean('emerging_only'), fn ($q) => $q->where('is_emerging', true));
 
@@ -70,6 +70,7 @@ class RiskController extends Controller
             'stats' => [
                 'total' => Risk::active()->count(),
                 'breaching' => Risk::active()->breachingAppetite()->count(),
+                'unassessed' => Risk::active()->unassessed()->count(),
                 'emerging' => Risk::active()->where('is_emerging', true)->count(),
                 'untreated' => Risk::active()->whereDoesntHave('treatments', fn ($q) => $q->open())->count(),
             ],
@@ -81,7 +82,7 @@ class RiskController extends Controller
         $this->authorize('create', Risk::class);
 
         $data = $request->validated();
-        $data['inherent_rating'] = $data['inherent_likelihood'] * $data['inherent_impact'];
+        $data = $this->withInherentRating($data);
         $data['code'] = Risk::nextReference('RSK', false, 'code');
 
         $risk = Risk::create($data);
@@ -149,7 +150,7 @@ class RiskController extends Controller
         $this->authorize('update', $risk);
 
         $data = $request->validated();
-        $data['inherent_rating'] = $data['inherent_likelihood'] * $data['inherent_impact'];
+        $data = $this->withInherentRating($data);
 
         $risk->update($data);
         $this->assessmentService->recomputeResidual($risk);
@@ -184,10 +185,27 @@ class RiskController extends Controller
     {
         $this->authorize('map', $risk);
 
+        if ($risk->racmLines()->where('control_id', $control->id)->exists()) {
+            return back()->with('error', "{$control->control_ref} is on the risk and control matrix for {$risk->code}. Remove it from the matrix first.");
+        }
+
         $risk->controls()->detach($control->id);
         $this->assessmentService->recomputeResidual($risk);
 
         return back()->with('success', 'Mapping removed.');
+    }
+
+    /** Scores travel as a pair; with neither, the risk stays unassessed. */
+    private function withInherentRating(array $data): array
+    {
+        $likelihood = $data['inherent_likelihood'] ?? null;
+        $impact = $data['inherent_impact'] ?? null;
+
+        if ($likelihood !== null && $impact !== null) {
+            $data['inherent_rating'] = $likelihood * $impact;
+        }
+
+        return $data;
     }
 
     /** Control gaps and orphan controls (FR-2.5). */

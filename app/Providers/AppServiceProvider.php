@@ -35,6 +35,7 @@ use App\Policies\ExceptionActionPolicy;
 use App\Policies\ExceptionEscalationPolicy;
 use App\Policies\ExceptionPolicy;
 use App\Policies\ExceptionResponsePolicy;
+use App\Policies\RacmPolicy;
 use App\Policies\SsoConfigurationPolicy;
 use App\Policies\TestInstancePolicy;
 use App\Services\ActivityContext;
@@ -119,6 +120,12 @@ class AppServiceProvider extends ServiceProvider
         Gate::define('control-functions.manage', [ControlFunctionPolicy::class, 'manage']);
         Gate::define('control-functions.import', [ControlFunctionPolicy::class, 'import']);
         Gate::define('control-functions.trigger', [ControlFunctionPolicy::class, 'trigger']);
+
+        // CR-05 — the risk and control matrix.
+        Gate::define('racm.view', [RacmPolicy::class, 'view']);
+        Gate::define('racm.manage', [RacmPolicy::class, 'manage']);
+        Gate::define('racm.add', [RacmPolicy::class, 'add']);
+        Gate::define('racm.import', [RacmPolicy::class, 'import']);
 
         // CR2-A: a newly created Branch unit is provisioned under Branch
         // Control immediately, not on the next nightly sync.

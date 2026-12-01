@@ -33,6 +33,13 @@ class ResidualRiskService
      */
     public function recompute(Risk $risk): void
     {
+        // Nothing to reduce: an unassessed risk has no residual either.
+        if ($risk->inherent_rating === null) {
+            $risk->updateQuietly(['residual_rating' => null]);
+
+            return;
+        }
+
         $controls = $risk->controls()
             ->withoutGlobalScopes()
             ->where('status', 'Active')

@@ -214,6 +214,18 @@ export default function Show({
                                     <Field label="Category">{control.category?.name}</Field>
                                     <Field label="COSO Component">{control.coso_component}</Field>
                                     <Field label="Test Frequency">{control.test_frequency}</Field>
+                                    <Field label="Financial Reporting (ICFR)">{control.is_icfr ? 'In scope' : 'No'}</Field>
+                                    <Field label="Fraud Control">
+                                        {control.is_fraud_control === null ? null : control.is_fraud_control ? 'Yes' : 'No'}
+                                    </Field>
+                                    <Field label="Key Spreadsheet">{control.key_spreadsheet}</Field>
+                                    <Field label="Owner Role">{control.owner_role}</Field>
+                                    <Field label="Legal Entities">
+                                        {control.legal_entities?.map((e) => e.legal_name).join(', ')}
+                                    </Field>
+                                    <Field label="IT Applications">
+                                        {control.it_applications?.map((a) => a.name).join(', ')}
+                                    </Field>
                                 </div>
                                 {control.framework_refs?.length > 0 && (
                                     <Field label="Framework references">

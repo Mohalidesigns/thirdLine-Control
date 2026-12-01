@@ -42,6 +42,8 @@ class Control extends Model
 
     public const CONTROL_LEVELS = ['Strategic', 'Operational', 'Transactional'];
 
+    public const KEY_SPREADSHEET = ['Yes', 'No', 'N/A'];
+
     public const IMPLEMENTATION_STATUSES = [
         'Not Started', 'In Progress', 'Implemented', 'Partially Implemented', 'Not Applicable',
     ];
@@ -50,8 +52,9 @@ class Control extends Model
         'tenant_id', 'control_ref', 'external_ref', 'title', 'description', 'objective',
         'type', 'nature', 'category_id', 'coso_component', 'process_id', 'unit_id',
         'control_unit_id', 'control_entity_id',
-        'department', 'owner_id', 'frequency', 'frequency_id', 'frequency_raw',
+        'department', 'owner_id', 'owner_role', 'frequency', 'frequency_id', 'frequency_raw',
         'source_ref', 'is_control_function', 'test_frequency', 'is_key_control',
+        'is_icfr', 'is_fraud_control', 'key_spreadsheet',
         'framework_refs', 'control_documentation', 'notes',
         'design_effectiveness', 'operating_effectiveness', 'overall_rating', 'last_assessed_at',
         'status', 'current_version',
@@ -61,11 +64,16 @@ class Control extends Model
         'return_reason', 'returned_by', 'returned_at',
     ];
 
+    /** Matches the column default, so an unrefreshed model copies cleanly. */
+    protected $attributes = ['is_icfr' => false];
+
     /** Editor.js-backed fields — see HasRichText. */
     protected array $richText = ['description', 'objective', 'control_documentation', 'notes'];
 
     protected $casts = [
         'is_key_control' => 'boolean',
+        'is_icfr' => 'boolean',
+        'is_fraud_control' => 'boolean',
         'is_control_function' => 'boolean',
         'is_template' => 'boolean',
         'is_distributable' => 'boolean',
@@ -106,6 +114,19 @@ class Control extends Model
         }
 
         return app(FrequencyResolver::class)->fromLegacy($this->frequency, $this->tenant_id);
+    }
+
+    /**
+     * How often the control is TESTED, which is not how often it runs. A
+     * test frequency wins; without one the two are assumed equal — except
+     * on an ICFR control, where that assumption would raise a daily
+     * control's test every day. There, unset means not planned (CR-05).
+     */
+    public function testRhythm(): ?string
+    {
+        $rhythm = $this->test_frequency ?: ($this->is_icfr ? null : $this->frequency);
+
+        return $rhythm === 'Event-driven' ? null : $rhythm;
     }
 
     /** The client's own wording where we have it, ours otherwise. */
@@ -203,6 +224,24 @@ class Control extends Model
         return $this->belongsToMany(Risk::class, 'risk_control_map')
             ->withPivot(['contribution_weight', 'mapped_by', 'mapped_at'])
             ->withTimestamps();
+    }
+
+    /** Matrix rows this control appears on (CR-05). */
+    public function racmLines(): HasMany
+    {
+        return $this->hasMany(RacmLine::class);
+    }
+
+    /** Systems this control depends on (CR-05). */
+    public function itApplications(): BelongsToMany
+    {
+        return $this->belongsToMany(ItApplication::class, 'control_it_application')->withTimestamps();
+    }
+
+    /** Legal entities this control operates for (CR-05). */
+    public function legalEntities(): BelongsToMany
+    {
+        return $this->belongsToMany(Entity::class, 'control_legal_entity')->withTimestamps();
     }
 
     public function testScripts(): HasMany

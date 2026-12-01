@@ -401,7 +401,14 @@ class RiskAssessmentService
             ->orderByDesc('assessed_at')
             ->first();
 
-        if (! $manualResidual) {
+        if (! $manualResidual && $risk->inherent_rating === null) {
+            $risk->updateQuietly([
+                'residual_rating' => null,
+                'residual_likelihood' => null,
+                'residual_impact' => null,
+                'current_rating_band' => null,
+            ]);
+        } elseif (! $manualResidual) {
             $this->residualRiskService->recompute($risk);
             $risk->refresh();
 

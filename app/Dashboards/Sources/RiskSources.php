@@ -146,7 +146,7 @@ class RiskSources extends SourceProvider
         $unbanded = (int) ($counts[null] ?? 0) + (int) ($counts[''] ?? 0);
 
         if ($unbanded > 0) {
-            $categories[] = ['key' => 'Unassessed', 'label' => 'Unassessed', 'drill' => null];
+            $categories[] = ['key' => 'Unassessed', 'label' => 'Unassessed', 'drill' => $this->drill('risks.index', ['band' => 'Unassessed'])];
             $values[] = $unbanded;
             $tones[] = 'muted';
         }
