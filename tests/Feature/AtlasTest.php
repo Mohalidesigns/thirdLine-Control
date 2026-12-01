@@ -20,6 +20,7 @@ use Database\Seeders\AiPromptSeeder;
 use Database\Seeders\FeatureFlagSeeder;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
@@ -69,7 +70,7 @@ class AtlasTest extends TestCase
     private function model(array $reply): void
     {
         Http::fake(['localhost:11434/*' => Http::response([
-            'message' => ['role' => 'assistant', 'content' => json_encode(['confidence' => 0.9, 'insufficient_context' => false, 'citations' => [], ...$reply])],
+            'message' => ['role' => 'assistant', 'content' => json_encode(['confidence' => 0.9, 'insufficient_context' => false, 'citations' => [], 'references' => [], ...$reply])],
             'done' => true, 'prompt_eval_count' => 10, 'eval_count' => 5,
         ])]);
     }
@@ -115,7 +116,7 @@ class AtlasTest extends TestCase
         }
 
         foreach ([
-            'What controls do we have over reconciliation?', 'Which overdue exceptions concern trade?', 'How do we test the vault control?',
+            'Which overdue exceptions concern trade?', 'How do we test the vault control?',
             'Which controls were tested this quarter?', 'Which risks have no controls?', 'What is a risk appetite?',
         ] as $question) {
             $this->assertNull($lookup->answer($this->officer, $question), $question);
@@ -250,6 +251,50 @@ class AtlasTest extends TestCase
         $this->assertTrue(app(RetrievalService::class)->retrieve($this->officer, 'vault')->isEmpty());
     }
 
+    public function test_a_topic_is_listed_from_the_search_without_the_model(): void
+    {
+        Http::fake();
+        $this->control('CTL-001', ['title' => 'Suspense account reconciliations']);
+        $this->control('CTL-002', ['title' => 'Vault custody', 'objective' => 'Reconciliation of suspense balances']);
+        $this->control('CTL-003', ['title' => 'Daily reconciliation']);
+        $this->control('CTL-004', ['title' => 'Unrelated']);
+
+        $reply = $this->ask('What controls do we have over suspense reconciliation?');
+
+        $this->assertStringStartsWith('2 controls mentioning', $reply['answer']);
+        $this->assertEqualsCanonicalizing(['CTL-001', 'CTL-002'], array_column($reply['citations'], 'reference'));
+        Http::assertNothingSent();
+
+        $lookup = app(AtlasLookup::class);
+        $this->assertNotNull($lookup->answer($this->officer, 'List our controls on the vault'));
+
+        foreach (['Which controls for the vault are not tested?', 'How do controls over the vault work?', 'What controls failed on the vault last month?', 'What controls do we have over elephants?'] as $question) {
+            $this->assertNull($lookup->answer($this->officer, $question), $question);
+        }
+
+        $this->assertNull($lookup->answer($this->user('Control Owner'), 'List our controls on the vault'));
+    }
+
+    public function test_the_answer_is_plain_text_and_a_cut_off_one_keeps_its_whole_sentences(): void
+    {
+        $this->control('CTL-001', ['title' => 'Vault dual custody', 'objective' => 'Two officers open the vault']);
+        $this->model(['answer' => "**CTL-001** - two officers open the vault.\n\nCited records:\n- record_type=control, record_id=1", 'references' => ['CTL-001']]);
+        $this->assertSame('CTL-001 - two officers open the vault.', $this->ask('How is the vault opened?')['answer']);
+
+        Http::swap(new Factory);
+        Http::fake(['localhost:11434/*' => Http::response(['done' => true, 'done_reason' => 'length',
+            'message' => ['content' => '{"answer": "CTL-001 - two officers \"open\" the vault. Then they cl']])]);
+        $this->assertSame('CTL-001 - two officers "open" the vault.', $this->ask('How is the vault opened?')['answer']);
+        Http::assertSentCount(1);
+    }
+
+    public function test_a_listed_reference_cites_only_a_record_the_answer_is_about(): void
+    {
+        $this->control('CTL-001', ['title' => 'Vault dual custody', 'objective' => 'Two officers open the vault together']);
+        $this->model(['answer' => 'Two officers open the vault together.', 'references' => ['CTL-001', 'CTL-999']]);
+        $this->assertSame(['CTL-001'], array_column($this->ask('How is the vault opened?')['citations'], 'reference'));
+    }
+
     public function test_a_title_as_long_as_its_column_is_indexed(): void
     {
         $this->control('CTL-001', ['title' => str_repeat('long ', 50)]);
@@ -287,6 +332,6 @@ class AtlasTest extends TestCase
         $this->artisan('ai:check')->expectsOutputToContain('0 indexed passage(s)')->assertFailed();
 
         $this->control('CTL-001');
-        $this->artisan('ai:check')->expectsOutputToContain('prompt version 2')->assertSuccessful();
+        $this->artisan('ai:check')->expectsOutputToContain('prompt version 3')->assertSuccessful();
     }
 }

@@ -58,7 +58,7 @@ class AtlasCapability extends Capability
             retrievalQuery: $this->searchQuery($question, $input),
             // Short enough for a small model on a CPU to read in time, and
             // never shown unless it rests on a record.
-            meta: ['grounded' => true, 'top_k' => 6, 'context_chars' => 900],
+            meta: ['grounded' => true, 'top_k' => 4, 'context_chars' => 900],
         );
     }
 

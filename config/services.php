@@ -75,6 +75,9 @@ return [
         // hosted API would abandon perfectly healthy generations.
         'timeout' => (int) env('OLLAMA_TIMEOUT', 300),
         'connect_timeout' => (int) env('OLLAMA_CONNECT_TIMEOUT', 10),
+        // How long the server keeps the model loaded after a call. Loading it
+        // again is paid for by whoever asks next.
+        'keep_alive' => env('OLLAMA_KEEP_ALIVE', '15m'),
         'max_retries' => (int) env('OLLAMA_MAX_RETRIES', 3),
         'retry_base_ms' => (int) env('OLLAMA_RETRY_BASE_MS', 500),
 

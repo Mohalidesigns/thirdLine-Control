@@ -412,8 +412,16 @@ class RetrievalService
         return $coverage;
     }
 
+    /** @param array<int, string> $stems */
+    public function holdsAll(AiKnowledgeChunk $chunk, array $stems): bool
+    {
+        $text = mb_strtolower($chunk->title.' '.$chunk->content);
+
+        return collect($stems)->every(fn (string $stem) => preg_match('/(?<![\p{L}\p{N}])'.preg_quote($stem, '/').'/u', $text) === 1);
+    }
+
     /** @return array<int, string> plurals folded, so "reconciliations" finds "reconciliation" */
-    private function stems(string $text): array
+    public function stems(string $text): array
     {
         return array_values(array_unique(array_map(
             fn ($term) => mb_strlen((string) $term) > 4 && preg_match('/[^s]s$/u', (string) $term) ? mb_substr((string) $term, 0, -1) : (string) $term,

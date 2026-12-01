@@ -35,8 +35,79 @@ class AtlasLookup
 
     private const SEVERITY = ['critical' => 'Critical', 'high' => 'High', 'medium' => 'Medium', 'low' => 'Low'];
 
+    /** The words that name a register => its source type. */
+    private const REGISTERS = [
+        'control' => 'control', 'controls' => 'control', 'risk' => 'risk', 'risks' => 'risk', 'exception' => 'exception',
+        'exceptions' => 'exception', 'incident' => 'incident', 'incidents' => 'incident', 'policy' => 'policy', 'policies' => 'policy',
+        'document' => 'document', 'documents' => 'document', 'obligation' => 'obligation', 'obligations' => 'obligation',
+    ];
+
+    /** A topic holding one of these is asking about state, not subject. */
+    private const STATE = [
+        'no', 'not', 'without', 'never', 'missing', 'and', 'or', 'but', 'failed', 'failing', 'fail', 'effective', 'ineffective', 'tested', 'test',
+        'tests', 'overdue', 'late', 'open', 'closed', 'owner', 'owned', 'rated', 'most', 'least', 'best', 'worst', 'why', 'how', 'should',
+        'last', 'since', 'before', 'after', 'month', 'quarter', 'year', 'week', 'today', 'that', 'which', 'are', 'is', 'were', 'was',
+    ];
+
+    private const TOPIC_LIMIT = 30;
+
+    public function __construct(private RetrievalService $retrieval) {}
+
     /** @return array{answer: string, citations: array<int, array<string, mixed>>}|null null = not a question this understands */
     public function answer(User $user, string $question): ?array
+    {
+        return $this->state($user, $question) ?? $this->topic($user, $question);
+    }
+
+    /** "What controls do we have over reconciliation?" — a list, not a judgement. */
+    private function topic(User $user, string $question): ?array
+    {
+        $names = implode('|', array_keys(self::REGISTERS));
+        $pattern = "/^(?:what|which|list|show(?: me)?|find|give me|do we have|are there|have we)(?: are| is)?(?: all| any| of| the| our)* ({$names})"
+            .'(?: (?:do we have|are there|we have|have we|exist|cover|covers|address|that cover|that address|relate))?'
+            .'(?: (?:over|for|on|about|covering|regarding|concerning|around|in|to|relating to|related to|that mention|mentioning))+ ([\p{L}\p{N} \-\/&]+)$/iu';
+
+        if (! preg_match($pattern, trim(preg_replace('/\s+/', ' ', $question), ' ?.!'), $found)) {
+            return null;
+        }
+
+        $type = self::REGISTERS[mb_strtolower($found[1])];
+        $topic = preg_replace('/^(the|our|a|an) /i', '', $found[2]);
+        $stems = $this->retrieval->stems($topic);
+        $words = preg_split('/[^\p{L}\p{N}]+/u', mb_strtolower($topic), -1, PREG_SPLIT_NO_EMPTY);
+
+        if ($stems === [] || count($stems) > 5 || array_intersect($words, self::STATE) !== []) {
+            return null;
+        }
+
+        $hits = $this->retrieval->retrieve($user, $topic, [$type], self::TOPIC_LIMIT)
+            ->filter(fn (array $hit) => $this->retrieval->holdsAll($hit['chunk'], $stems))
+            ->unique(fn (array $hit) => $hit['chunk']->source_id)->values();
+
+        if ($hits->isEmpty()) {
+            return null;
+        }
+
+        $listed = $hits->take(self::LISTED);
+        $count = ($hits->count() >= self::TOPIC_LIMIT ? 'At least ' : '').$hits->count();
+
+        return [
+            'answer' => "{$count} {$found[1]} mentioning \u{201C}{$topic}\u{201D} that you can open, closest first:\n"
+                .$listed->map(fn (array $hit) => '- '.mb_strimwidth($hit['chunk']->title, 0, 160, '…', 'UTF-8'))->implode("\n")
+                .($hits->count() > self::LISTED ? "\nThe first ".self::LISTED.' are listed.' : ''),
+            'citations' => $listed->map(fn (array $hit) => [
+                'record_type' => $type,
+                'record_id' => (int) $hit['chunk']->source_id,
+                'label' => config("ai.retrieval.sources.{$type}.label", $type),
+                'reference' => $hit['chunk']->metadata['reference'] ?? null,
+                'title' => null,
+                'route' => config("ai.retrieval.sources.{$type}.route"),
+                'claim' => null,
+            ])->all(),
+        ];
+    }
+
+    private function state(User $user, string $question): ?array
     {
         $words = collect(preg_split('/[^a-z]+/', str_replace(["'", '’'], '', mb_strtolower($question)), -1, PREG_SPLIT_NO_EMPTY))
             ->diff(self::FILLER)->unique()->values();

@@ -44,7 +44,6 @@ class AiGateway
         private RetrievalService $retrieval,
         private SchemaValidator $validator,
         private BudgetService $budget,
-        private EmbeddingService $embeddings,
     ) {}
 
     public function execute(CapabilityRequest $request): AiDraft
@@ -191,6 +190,12 @@ class AiGateway
 
             $parsed = $this->validator->extractJson($text);
 
+            // Cut off by the length cap: what was said is kept, and asking
+            // again would only be cut off again.
+            if ($parsed === null && ($request->meta['grounded'] ?? false) && ($response['body']['done_reason'] ?? null) === 'length') {
+                $parsed = $this->salvage($text);
+            }
+
             if ($parsed !== null) {
                 // "95" out of a hundred is the right answer in the wrong unit.
                 if (is_numeric($parsed['confidence'] ?? null) && $parsed['confidence'] > 1 && $parsed['confidence'] <= 100) {
@@ -294,7 +299,7 @@ class AiGateway
     private function ground(CapabilityRequest $request, array $parsed, array $citations, Collection $hits): array
     {
         $pattern = '/\b[A-Z]{2,6}(?:-[A-Z0-9]{2,}){1,3}\b/';
-        $answer = (string) ($parsed['answer'] ?? '');
+        $answer = $parsed['answer'] = $this->tidy((string) ($parsed['answer'] ?? ''));
         $known = $hits->map(fn (array $hit) => $hit['chunk']->title.' '.$hit['chunk']->content)->implode(' ')
             .' '.json_encode($request->variables);
         $invented = fn (string $text) => preg_match_all($pattern, $text, $found)
@@ -304,14 +309,18 @@ class AiGateway
             && preg_match('/(?<![A-Z0-9-])'.preg_quote($ref, '/').'(?![A-Z0-9-])/', $answer));
 
         // Listing a record proves nothing unless the answer is about it.
-        $terms = fn (string $text) => array_keys($this->embeddings->terms($text));
-        $said = $terms($answer);
-        $about = $hits->filter(fn (array $hit) => count(array_intersect($said, $terms($hit['chunk']->title.' '.$hit['chunk']->content))) >= 3)
+        $said = $this->retrieval->stems($answer);
+        $enough = min(3, max(2, (int) ceil(count($said) / 2)));
+        $about = $hits->filter(fn (array $hit) => count(array_filter($said, fn (string $stem) => $this->retrieval->holdsAll($hit['chunk'], [$stem]))) >= $enough)
             ->map(fn (array $hit) => $hit['chunk']->source_type.':'.$hit['chunk']->source_id)->all();
         $citations = array_filter($citations, fn (array $c) => in_array("{$c['record_type']}:{$c['record_id']}", $about, true));
 
+        $listed = array_map('strval', array_filter((array) ($parsed['references'] ?? []), 'is_scalar'));
+        $named = $hits->filter(fn (array $hit) => in_array((string) ($hit['chunk']->metadata['reference'] ?? ''), $listed, true)
+            && in_array($hit['chunk']->source_type.':'.$hit['chunk']->source_id, $about, true));
+
         $citations = $this->retrieval->resolveCitations([
-            ...$mentioned->map(fn (array $hit) => ['record_type' => $hit['chunk']->source_type, 'record_id' => $hit['chunk']->source_id]),
+            ...$mentioned->concat($named)->map(fn (array $hit) => ['record_type' => $hit['chunk']->source_type, 'record_id' => $hit['chunk']->source_id]),
             ...$citations,
         ], $hits);
 
@@ -326,6 +335,33 @@ class AiGateway
         }
 
         return [$parsed, $citations];
+    }
+
+    /** @return array<string, mixed>|null the answer of a reply that ran out of length, to its last whole sentence or line */
+    private function salvage(string $text): ?array
+    {
+        if (! preg_match('/"answer"\s*:\s*"((?:[^"\\\\]|\\\\.)*)/us', $text, $found)) {
+            return null;
+        }
+
+        $answer = json_decode('"'.rtrim($found[1], '\\').'"');
+
+        if (! is_string($answer) || ! preg_match('/^.*(?:[.!?](?=\s|$)|\n)/us', $answer, $whole)) {
+            return null;
+        }
+
+        return ['answer' => trim($whole[0]), 'references' => [], 'insufficient_context' => false];
+    }
+
+    /** Plain text: no markdown, and no field names copied out of the records. */
+    private function tidy(string $answer): string
+    {
+        $lines = array_filter(
+            preg_split('/\R/u', str_replace(['**', '`'], '', $answer)),
+            fn (string $line) => ! preg_match('/record_(type|id)\s*[=:]|^\s*(cited records|citations|references)\s*:?\s*$/i', $line),
+        );
+
+        return trim(preg_replace('/\s*\(?\b(?:control|risk|policy|incident|exception|document),?\s*ID:\s*\d+\)?/i', '', implode("\n", $lines)));
     }
 
     /**
@@ -390,6 +426,7 @@ class AiGateway
                 ...$messages,
             ],
             'stream' => false,
+            'keep_alive' => (string) config('services.ollama.keep_alive', '15m'),
             'options' => [
                 'num_predict' => $prompt->max_tokens ?: (int) config('services.ollama.max_tokens', 8192),
                 'num_ctx' => (int) config('services.ollama.num_ctx', 16384),

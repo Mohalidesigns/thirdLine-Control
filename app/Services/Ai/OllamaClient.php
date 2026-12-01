@@ -75,6 +75,13 @@ class OllamaClient
                 // server that is not running. Message is ours, not the
                 // provider's, and carries no configuration.
                 $lastError = 'Connection to the model provider failed or timed out.';
+
+                // A call that ran out of time would only run out again, and
+                // the server may still be working on the first.
+                if (microtime(true) - $startedAt > (int) config('services.ollama.connect_timeout', 10) + 5) {
+                    break;
+                }
+
                 $this->backoff($attempt, $baseMs, null);
 
                 continue;
