@@ -44,6 +44,7 @@ class AiGateway
         private RetrievalService $retrieval,
         private SchemaValidator $validator,
         private BudgetService $budget,
+        private EmbeddingService $embeddings,
     ) {}
 
     public function execute(CapabilityRequest $request): AiDraft
@@ -77,12 +78,13 @@ class AiGateway
                 $request->user,
                 $request->retrievalQuery,
                 $request->effectiveSources(),
+                $request->meta['top_k'] ?? null,
             );
 
         // ── 6. Redaction, then verification that it actually worked. ──
         $variables = $this->redaction->redactArray([
             ...$request->variables,
-            'retrieved_context' => $this->retrieval->toContext($hits, $this->redaction),
+            'retrieved_context' => $this->retrieval->toContext($hits, $this->redaction, $request->meta['context_chars'] ?? null),
             'has_context' => $hits->isNotEmpty(),
         ]);
 
@@ -109,6 +111,46 @@ class AiGateway
 
             throw $e;
         }
+    }
+
+    /**
+     * An answer read from the registers, with no model involved. The same
+     * gates and the same record of it apply.
+     *
+     * @param  array<int, array<string, mixed>>  $citations
+     */
+    public function recordLookup(CapabilityRequest $request, string $answer, array $citations): AiDraft
+    {
+        $tenantId = (int) $request->user->tenant_id;
+        $this->redaction->reset();
+
+        try {
+            $this->assertCapabilityEnabled($tenantId, $request->capabilityKey);
+            $this->assertAuthorised($request);
+            $this->budget->assertWithinRateLimit($tenantId, (int) $request->user->getKey(), $request->capabilityKey);
+        } catch (AiException $e) {
+            throw $this->recordFailure($request, null, $e);
+        }
+
+        $parsed = ['answer' => $answer, 'confidence' => 1.0, 'insufficient_context' => false, 'citations' => [], 'suggested_actions' => []];
+        $variables = $this->redaction->redactArray($request->variables);
+
+        $interaction = AiInteraction::withoutGlobalScopes()->create([
+            'tenant_id' => $tenantId,
+            'user_id' => $request->user->getKey(),
+            'capability_key' => $request->capabilityKey,
+            'model' => 'register-lookup',
+            'input_hash' => hash('sha256', json_encode($variables)),
+            'input_redacted' => $variables,
+            'retrieved_context' => array_map(fn (array $c) => ['type' => $c['record_type'], 'id' => $c['record_id']], $citations),
+            'parsed_output' => $parsed,
+            'citations' => $citations,
+            'confidence' => 1.0,
+            'status' => 'Completed',
+            'currency' => (string) config('services.ollama.pricing_currency', 'USD'),
+        ]);
+
+        return new AiDraft($interaction->refresh(), $parsed, 1.0, $citations, false);
     }
 
     /**
@@ -150,6 +192,11 @@ class AiGateway
             $parsed = $this->validator->extractJson($text);
 
             if ($parsed !== null) {
+                // "95" out of a hundred is the right answer in the wrong unit.
+                if (is_numeric($parsed['confidence'] ?? null) && $parsed['confidence'] > 1 && $parsed['confidence'] <= 100) {
+                    $parsed['confidence'] = round($parsed['confidence'] / 100, 3);
+                }
+
                 $errors = $schema === [] ? [] : $this->validator->validate($parsed, $schema);
 
                 if ($errors === []) {
@@ -208,6 +255,10 @@ class AiGateway
             $hits,
         );
 
+        if ($request->meta['grounded'] ?? false) {
+            [$parsed, $citations] = $this->ground($request, $parsed, $citations, $hits);
+        }
+
         $insufficient = (bool) ($parsed['insufficient_context'] ?? false) || ($hits->isEmpty() && $request->retrievalQuery !== '');
 
         $confidence = $this->score($parsed, $citations, $hits, $insufficient);
@@ -230,6 +281,51 @@ class AiGateway
         $this->budget->recordUsage((int) $request->user->tenant_id, $inputTokens + $outputTokens, $costMinor);
 
         return new AiDraft($interaction->refresh(), $parsed, $confidence, $citations, $insufficient);
+    }
+
+    /**
+     * For an answer a person will read as fact. A reference in the text is a
+     * citation, whether or not the model listed it. One it was never shown
+     * is invented, and an answer resting on no record at all is general
+     * knowledge: neither is shown.
+     *
+     * @return array{0: array<string, mixed>, 1: array<int, array<string, mixed>>}
+     */
+    private function ground(CapabilityRequest $request, array $parsed, array $citations, Collection $hits): array
+    {
+        $pattern = '/\b[A-Z]{2,6}(?:-[A-Z0-9]{2,}){1,3}\b/';
+        $answer = (string) ($parsed['answer'] ?? '');
+        $known = $hits->map(fn (array $hit) => $hit['chunk']->title.' '.$hit['chunk']->content)->implode(' ')
+            .' '.json_encode($request->variables);
+        $invented = fn (string $text) => preg_match_all($pattern, $text, $found)
+            && collect($found[0])->contains(fn (string $ref) => preg_match('/\d/', $ref) && ! str_contains($known, $ref));
+
+        $mentioned = $hits->filter(fn (array $hit) => filled($ref = $hit['chunk']->metadata['reference'] ?? null)
+            && preg_match('/(?<![A-Z0-9-])'.preg_quote($ref, '/').'(?![A-Z0-9-])/', $answer));
+
+        // Listing a record proves nothing unless the answer is about it.
+        $terms = fn (string $text) => array_keys($this->embeddings->terms($text));
+        $said = $terms($answer);
+        $about = $hits->filter(fn (array $hit) => count(array_intersect($said, $terms($hit['chunk']->title.' '.$hit['chunk']->content))) >= 3)
+            ->map(fn (array $hit) => $hit['chunk']->source_type.':'.$hit['chunk']->source_id)->all();
+        $citations = array_filter($citations, fn (array $c) => in_array("{$c['record_type']}:{$c['record_id']}", $about, true));
+
+        $citations = $this->retrieval->resolveCitations([
+            ...$mentioned->map(fn (array $hit) => ['record_type' => $hit['chunk']->source_type, 'record_id' => $hit['chunk']->source_id]),
+            ...$citations,
+        ], $hits);
+
+        $parsed['suggested_actions'] = array_values(array_filter(
+            (array) ($parsed['suggested_actions'] ?? []), fn ($action) => is_string($action) && ! $invented($action),
+        ));
+
+        if ($citations === [] || $invented($answer)) {
+            $parsed['insufficient_context'] = true;
+            $parsed['withheld'] = $citations === [] ? 'no_record_cited' : 'unknown_reference';
+            $parsed['suggested_actions'] = [];
+        }
+
+        return [$parsed, $citations];
     }
 
     /**

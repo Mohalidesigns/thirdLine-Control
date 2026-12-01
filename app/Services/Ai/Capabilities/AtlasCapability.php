@@ -3,6 +3,8 @@
 namespace App\Services\Ai\Capabilities;
 
 use App\Models\User;
+use App\Services\Ai\AiDraft;
+use App\Services\Ai\AtlasLookup;
 use App\Services\Ai\CapabilityRequest;
 use Illuminate\Database\Eloquent\Model;
 
@@ -54,7 +56,20 @@ class AtlasCapability extends Capability
             ],
             subject: $subject,
             retrievalQuery: $this->searchQuery($question, $input),
+            // Short enough for a small model on a CPU to read in time, and
+            // never shown unless it rests on a record.
+            meta: ['grounded' => true, 'top_k' => 6, 'context_chars' => 900],
         );
+    }
+
+    /** What is in the registers is read from them; the rest is retrieved. */
+    public function run(User $user, array $input, ?Model $subject = null): AiDraft
+    {
+        $found = app(AtlasLookup::class)->answer($user, (string) ($input['question'] ?? ''));
+
+        return $found === null
+            ? parent::run($user, $input, $subject)
+            : $this->gateway->recordLookup($this->request($user, $input, $subject), $found['answer'], $found['citations']);
     }
 
     /**

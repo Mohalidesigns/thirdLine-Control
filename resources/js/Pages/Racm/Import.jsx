@@ -11,8 +11,9 @@ import SelectInput from '@/Components/SelectInput';
 import StatCard from '@/Components/StatCard';
 import StatusBadge from '@/Components/StatusBadge';
 import TabBar from '@/Components/TabBar';
+import TextInput from '@/Components/TextInput';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
-import { formatDateTime } from '@/utils';
+import { formatDate, formatDateTime } from '@/utils';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { AlertTriangle, Upload } from 'lucide-react';
 import { useState } from 'react';
@@ -69,6 +70,7 @@ export default function Import({ imports = [], pending = null, entities = [], la
     const [confirming, setConfirming] = useState(null);
     const [busy, setBusy] = useState(false);
     const [scoping, setScoping] = useState(null);
+    const [describing, setDescribing] = useState(null);
 
     const upload = (e) => {
         e.preventDefault();
@@ -98,6 +100,13 @@ export default function Import({ imports = [], pending = null, entities = [], la
     const limits = pending?.account_entities ?? {};
     const choices = pending?.entity_options ?? [];
     const limited = (pending?.diff ?? []).filter((d) => d.added > 0 && limits[d.key]).length;
+
+    const undescribed = (pending?.auditor_tabs ?? []).filter((t) => !t.held && (!t.auditor || !t.sent_on)).length;
+
+    const saveTab = (e) => {
+        e.preventDefault();
+        router.patch(route('racm.import.tabs', pending.id), describing, { ...options, onSuccess: () => setDescribing(null) });
+    };
 
     const saveScope = () =>
         router.patch(
@@ -252,23 +261,45 @@ export default function Import({ imports = [], pending = null, entities = [], la
                                         .join(' · ')}
                                 </p>
                                 {pending.auditor_tabs?.length > 0 && (
-                                    <p className="text-sm text-[var(--color-text-secondary)]">
-                                        {pending.status === 'Committed' ? 'Auditor tabs kept: ' : 'Auditor tabs a commit keeps as snapshots: '}
-                                        {pending.auditor_tabs.map((t, i) => (
-                                            <span key={t.sheet}>
-                                                {i > 0 && ' · '}
-                                                {t.id ? (
-                                                    <Link href={route('racm.snapshots.show', t.id)} className="text-[var(--color-primary)] hover:underline">
-                                                        {t.sheet}
-                                                    </Link>
-                                                ) : (
-                                                    t.sheet
-                                                )}{' '}
-                                                ({t.rows}
-                                                {t.held && `, already held as ${t.held}`})
-                                            </span>
-                                        ))}
-                                    </p>
+                                    <div className="mt-2 text-sm text-[var(--color-text-secondary)]">
+                                        {pending.status === 'Committed' ? 'Auditor tabs kept as snapshots:' : 'Auditor tabs a commit keeps as snapshots:'}
+                                        <ul className="mt-1 space-y-1">
+                                            {pending.auditor_tabs.map((t) => (
+                                                <li key={t.sheet}>
+                                                    {t.id ? (
+                                                        <Link href={route('racm.snapshots.show', t.id)} className="text-[var(--color-primary)] hover:underline">
+                                                            {t.sheet}
+                                                        </Link>
+                                                    ) : (
+                                                        t.sheet
+                                                    )}{' '}
+                                                    ({t.rows}) ·{' '}
+                                                    {t.held ? (
+                                                        `already held as ${t.held}`
+                                                    ) : (
+                                                        <>
+                                                            {t.auditor ?? 'auditor not recorded'}, {t.sent_on ? formatDate(t.sent_on) : 'date not recorded'}
+                                                            {open && (
+                                                                <button
+                                                                    type="button"
+                                                                    aria-label={`Record who ${t.sheet} was sent to`}
+                                                                    className="ms-2 text-[var(--color-primary)] hover:underline"
+                                                                    onClick={() => setDescribing({ sheet: t.sheet, auditor: t.auditor ?? '', sent_on: t.sent_on ?? '' })}
+                                                                >
+                                                                    {t.auditor || t.sent_on ? 'Change' : 'Record'}
+                                                                </button>
+                                                            )}
+                                                        </>
+                                                    )}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                        {open && undescribed > 0 && (
+                                            <p className="mt-1 text-amber-800">
+                                                A snapshot cannot be changed once committed. Record the auditor and date first if you know them.
+                                            </p>
+                                        )}
+                                    </div>
                                 )}
                                 {pending.committed_at && (
                                     <p className="text-sm text-[var(--color-text-secondary)]">
@@ -594,6 +625,40 @@ export default function Import({ imports = [], pending = null, entities = [], la
                     }}
                 />
             </div>
+
+            {describing && (
+                <Modal show maxWidth="lg" title={describing.sheet} onClose={() => setDescribing(null)}>
+                    <form onSubmit={saveTab} className="space-y-4">
+                        <div>
+                            <InputLabel htmlFor="tab-auditor" value="Auditor" />
+                            <TextInput
+                                id="tab-auditor"
+                                value={describing.auditor}
+                                onChange={(e) => setDescribing({ ...describing, auditor: e.target.value })}
+                            />
+                            <InputError message={errors?.auditor} className="mt-1" />
+                        </div>
+                        <div>
+                            <InputLabel htmlFor="tab-sent" value="Date sent" />
+                            <TextInput
+                                id="tab-sent"
+                                type="date"
+                                max={new Date().toISOString().slice(0, 10)}
+                                value={describing.sent_on}
+                                onChange={(e) => setDescribing({ ...describing, sent_on: e.target.value })}
+                            />
+                            <InputError message={errors?.sent_on} className="mt-1" />
+                        </div>
+                        <InputError message={errors?.sheet} />
+                        <div className="flex justify-end gap-2">
+                            <SecondaryButton type="button" disabled={busy} onClick={() => setDescribing(null)}>
+                                Cancel
+                            </SecondaryButton>
+                            <PrimaryButton disabled={busy}>Save</PrimaryButton>
+                        </div>
+                    </form>
+                </Modal>
+            )}
 
             <Modal show={scoping !== null} maxWidth="lg" title={scoping?.fsli} onClose={() => setScoping(null)}>
                 <p className="text-sm text-[var(--color-text-secondary)]">

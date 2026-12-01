@@ -27,6 +27,19 @@ use Illuminate\Support\Facades\Http;
  */
 class OllamaClient
 {
+    /** Container key for a callable run while a model call is in flight. */
+    public const HEARTBEAT = 'ai.heartbeat';
+
+    /** Names of the models the server holds. */
+    public function models(): array
+    {
+        $key = (string) config('services.ollama.api_key');
+        $response = Http::timeout(10)->when($key !== '', fn ($h) => $h->withToken($key))
+            ->get(rtrim((string) config('services.ollama.base_url'), '/').'/api/tags');
+
+        return array_column((array) $response->throw()->json('models'), 'name');
+    }
+
     public function configured(): bool
     {
         return filled(config('services.ollama.base_url'));
@@ -101,6 +114,12 @@ class OllamaClient
 
         if ($key !== '') {
             $pending = $pending->withToken($key);
+        }
+
+        // A slow model on a CPU can outlast a proxy's patience. Whoever is
+        // holding the connection open is told the call is still alive.
+        if (app()->bound(self::HEARTBEAT)) {
+            $pending = $pending->withOptions(['progress' => app(self::HEARTBEAT)]);
         }
 
         return $pending->post($base.'/api/chat', $payload);

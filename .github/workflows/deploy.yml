@@ -51,5 +51,18 @@ jobs:
           /usr/bin/php artisan db:seed --class=ControlStructureSeeder --force
           /usr/bin/php artisan db:seed --class=ControlFrequencySeeder --force
           /usr/bin/php artisan db:seed --class=ControlFunctionChecklistSeeder --force
+          /usr/bin/php artisan db:seed --class=AiPromptSeeder --force
           /usr/bin/php artisan permission:cache-reset
+          chown -R www-data:www-data storage bootstrap/cache
+
+      # Atlas. Records written while the queue was down are indexed here, and
+      # the check says what (if anything) still stops it. Counts and settings
+      # only, as this log is public; a failed check never fails the deploy.
+      - name: Index and check Atlas
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          cd /var/www/control
+          /usr/bin/php artisan ai:reindex --all
+          /usr/bin/php artisan ai:check --ping || true
           chown -R www-data:www-data storage bootstrap/cache

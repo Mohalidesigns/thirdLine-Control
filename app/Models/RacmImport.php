@@ -18,7 +18,7 @@ class RacmImport extends Model
 
     protected $fillable = [
         'tenant_id', 'reference', 'source_name', 'source_hash', 'source_company', 'status',
-        'entity_ids', 'account_entities', 'include_comments', 'sheets',
+        'entity_ids', 'account_entities', 'tab_details', 'include_comments', 'sheets',
         'rows_total', 'rows_blocked', 'rows_added', 'rows_changed', 'rows_review',
         'rows_unchanged', 'rows_incomplete', 'rows_conflicting',
         'controls_total', 'controls_added', 'controls_changed', 'risks_added',
@@ -28,6 +28,7 @@ class RacmImport extends Model
     protected $casts = [
         'entity_ids' => 'array',
         'account_entities' => 'array',
+        'tab_details' => 'array',
         'include_comments' => 'boolean',
         'sheets' => 'array',
         'diff_report' => 'array',

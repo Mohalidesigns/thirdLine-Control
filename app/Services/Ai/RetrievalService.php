@@ -5,8 +5,10 @@ namespace App\Services\Ai;
 use App\Models\AiKnowledgeChunk;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 
 /**
  * Permission-filtered retrieval (Part C §C.7).
@@ -14,8 +16,9 @@ use Illuminate\Support\Facades\DB;
  * The single most important guarantee in this phase: a user must never
  * receive a synthesised answer built from records they cannot open. That is
  * enforced by filtering on permission_key IN SQL, in the candidate query,
- * before ranking and long before any text reaches a prompt. Not by trimming
- * results afterwards — an unreadable record is never a row this class sees.
+ * before ranking and long before any text reaches a prompt. Each remaining
+ * record is then put to its own policy, also before ranking, because a
+ * permission admits a role to a register and not to every record in it.
  *
  * Ranking is hybrid: keyword recall (FULLTEXT on MySQL, LIKE elsewhere)
  * fused with vector similarity by reciprocal rank fusion, then a relevance
@@ -40,13 +43,16 @@ class RetrievalService
             return collect();
         }
 
-        $candidates = $this->candidates($user, $query, $sources, $permissions);
+        [$keyword, $others] = $this->candidates($user, $query, $sources, $permissions);
+        $open = $this->openable($user, $keyword->concat($others));
+        $keyword = $keyword->filter(fn (AiKnowledgeChunk $c) => isset($open["{$c->source_type}:{$c->source_id}"]))->values();
+        $others = $others->filter(fn (AiKnowledgeChunk $c) => isset($open["{$c->source_type}:{$c->source_id}"]))->values();
 
-        if ($candidates->isEmpty()) {
+        if ($keyword->isEmpty() && $others->isEmpty()) {
             return collect();
         }
 
-        return $this->rank($candidates, $query, $topK);
+        return $this->rank($keyword, $others, $query, $topK);
     }
 
     /**
@@ -65,11 +71,14 @@ class RetrievalService
         }
 
         $own = AiKnowledgeChunk::query()
+            ->where('tenant_id', $user->tenant_id)
             ->permittedTo($permissions)
             ->where('source_type', $sourceType)
             ->where('source_id', $sourceId)
             ->orderBy('chunk_index')
-            ->get()
+            ->get();
+        $open = $this->openable($user, $own);
+        $own = $own->filter(fn (AiKnowledgeChunk $c) => isset($open["{$c->source_type}:{$c->source_id}"]))
             ->map(fn (AiKnowledgeChunk $chunk) => ['chunk' => $chunk, 'score' => 1.0]);
 
         $related = $this->retrieve($user, $query, $sources, $topK)
@@ -77,6 +86,40 @@ class RetrievalService
                 && (int) $hit['chunk']->source_id === $sourceId);
 
         return $own->concat($related)->values();
+    }
+
+    /**
+     * The records among these that this person could open. A permission key
+     * lets a role into a register; what it may read there is the record's own
+     * policy — a Control Owner holds 'view controls' and opens only theirs.
+     * Asked before ranking, so nothing closed shapes an answer either.
+     *
+     * @param  Collection<int, AiKnowledgeChunk>  $chunks
+     * @return array<string, true> "type:id" of each
+     */
+    private function openable(User $user, Collection $chunks): array
+    {
+        $open = [];
+
+        foreach ($chunks->groupBy('source_type') as $type => $set) {
+            $class = KnowledgeIndexer::sourceMap()[$type] ?? null;
+
+            if ($class === null) {
+                continue;
+            }
+
+            $policed = Gate::getPolicyFor($class) !== null;
+
+            // Deleted records are not found, so they are not open either.
+            $class::withoutGlobalScope('tenant')->whereKey($set->pluck('source_id')->unique())->get()
+                ->filter(fn (Model $record) => ! isset($record->tenant_id) || (int) $record->tenant_id === (int) $user->tenant_id)
+                ->filter(fn (Model $record) => ! $policed || $user->can('view', $record))
+                ->each(function (Model $record) use (&$open, $type) {
+                    $open["{$type}:{$record->getKey()}"] = true;
+                });
+        }
+
+        return $open;
     }
 
     /**
@@ -91,14 +134,14 @@ class RetrievalService
      * @param  Collection<int, array{chunk: AiKnowledgeChunk, score: float}>  $hits
      * @return array<int, array<string, mixed>>
      */
-    public function toContext(Collection $hits, RedactionService $redaction): array
+    public function toContext(Collection $hits, RedactionService $redaction, ?int $limit = null): array
     {
         return $hits->map(fn (array $hit) => [
             'record_type' => $hit['chunk']->source_type,
             'record_id' => (int) $hit['chunk']->source_id,
             'reference' => $hit['chunk']->metadata['reference'] ?? null,
             'title' => $redaction->redact((string) $hit['chunk']->title),
-            'content' => $redaction->redact($hit['chunk']->content),
+            'content' => $redaction->redact($limit ? mb_strimwidth($hit['chunk']->content, 0, $limit, '…') : $hit['chunk']->content),
         ])->values()->all();
     }
 
@@ -217,9 +260,9 @@ class RetrievalService
      *
      * @param  array<int, string>  $sources
      * @param  array<int, string>  $permissions
-     * @return Collection<int, AiKnowledgeChunk>
+     * @return array{0: Collection<int, AiKnowledgeChunk>, 1: Collection<int, AiKnowledgeChunk>} keyword matches, and the rest
      */
-    private function candidates(User $user, string $query, array $sources, array $permissions): Collection
+    private function candidates(User $user, string $query, array $sources, array $permissions): array
     {
         $pool = max(20, (int) config('ai.retrieval.candidate_pool', 200));
 
@@ -235,7 +278,7 @@ class RetrievalService
         // should still reach the vector pass. Top up from the same
         // permission-filtered query, never a wider one.
         if ($keyword->count() >= $pool) {
-            return $keyword;
+            return [$keyword, collect()];
         }
 
         $topUp = $base->clone()
@@ -244,7 +287,7 @@ class RetrievalService
             ->limit($pool - $keyword->count())
             ->get();
 
-        return $keyword->concat($topUp);
+        return [$keyword, $topUp];
     }
 
     /**
@@ -255,14 +298,16 @@ class RetrievalService
      */
     private function applyKeywordSearch(Builder $query, string $search): Builder
     {
-        $terms = array_keys($this->embeddings->terms($search));
+        $terms = $this->stems($search);
 
         if ($terms === []) {
             return $query->orderByDesc('indexed_at');
         }
 
         if (DB::connection()->getDriverName() === 'mysql') {
-            $boolean = implode(' ', array_map(fn (string $t) => '+'.$t.'*', array_slice($terms, 0, 12)));
+            // Any term, best match first. Requiring every one of them finds
+            // nothing for a question asked in a whole sentence.
+            $boolean = implode(' ', array_map(fn (string $t) => $t.'*', array_slice($terms, 0, 12)));
 
             return $query->whereRaw('MATCH(title, content) AGAINST (? IN BOOLEAN MODE)', [$boolean])
                 ->orderByRaw('MATCH(title, content) AGAINST (? IN BOOLEAN MODE) DESC', [$boolean]);
@@ -284,21 +329,31 @@ class RetrievalService
      * mean different things, and fusing by rank sidesteps having to invent
      * a conversion factor.
      *
-     * @param  Collection<int, AiKnowledgeChunk>  $candidates
+     * Only a record the keywords found has a keyword rank: the rest are in
+     * the order they were indexed, which says nothing about the question.
+     * How many of the question's words a record holds, the rarer ones
+     * counting more, is the third signal.
+     *
+     * @param  Collection<int, AiKnowledgeChunk>  $keyword
+     * @param  Collection<int, AiKnowledgeChunk>  $others
      * @return Collection<int, array{chunk: AiKnowledgeChunk, score: float}>
      */
-    private function rank(Collection $candidates, string $query, int $topK): Collection
+    private function rank(Collection $keyword, Collection $others, string $query, int $topK): Collection
     {
+        $candidates = $keyword->concat($others);
+        $coverage = $this->termCoverage($candidates, $this->stems($query));
         $k = (int) config('ai.retrieval.rrf_k', 60);
         $floor = (float) config('ai.retrieval.relevance_floor', 0.05);
         $queryVector = $this->embeddings->embed($query);
-        $queryTerms = $this->embeddings->terms($query);
-
         // Keyword rank is the order the candidate query already returned.
         $scores = [];
 
         foreach ($candidates->values() as $position => $chunk) {
-            $scores[$chunk->id] = ['chunk' => $chunk, 'rrf' => 1 / ($k + $position + 1)];
+            $scores[$chunk->id] = ['chunk' => $chunk, 'rrf' => $position < $keyword->count() ? 1 / ($k + $position + 1) : 0.0];
+        }
+
+        foreach ($candidates->filter(fn ($c) => $coverage[$c->id] > 0)->sortByDesc(fn ($c) => $coverage[$c->id])->values() as $position => $chunk) {
+            $scores[$chunk->id]['rrf'] += 1 / ($k + $position + 1);
         }
 
         $bySimilarity = $candidates
@@ -327,29 +382,42 @@ class RetrievalService
             ])
             // A chunk sharing no term with the query and scoring nothing on
             // similarity is noise the model will try to use. Drop it.
-            ->reject(fn (array $hit) => $hit['similarity'] <= 0.0
-                && ! $this->sharesTerm($hit['chunk'], $queryTerms))
+            // Hashed vectors collide, so a faint similarity is not a match.
+            ->reject(fn (array $hit) => $coverage[$hit['chunk']->id] <= 0.0
+                && $hit['similarity'] < (float) config('ai.retrieval.similarity_floor', 0.2))
             ->sortByDesc('score')
             ->filter(fn (array $hit) => $hit['score'] >= $floor)
             ->take($topK)
             ->values();
     }
 
-    /** @param array<string, int> $queryTerms */
-    private function sharesTerm(AiKnowledgeChunk $chunk, array $queryTerms): bool
+    /**
+     * @param  Collection<int, AiKnowledgeChunk>  $candidates
+     * @param  array<int, string>  $stems
+     * @return array<int, float> chunk id => share of the question's weight it holds
+     */
+    private function termCoverage(Collection $candidates, array $stems): array
     {
-        if ($queryTerms === []) {
-            return false;
-        }
+        $texts = $candidates->mapWithKeys(fn (AiKnowledgeChunk $c) => [$c->id => mb_strtolower($c->title.' '.$c->content)]);
+        $coverage = array_fill_keys($texts->keys()->all(), 0.0);
 
-        $haystack = mb_strtolower($chunk->title.' '.$chunk->content);
+        foreach ($stems as $stem) {
+            $holding = $texts->filter(fn (string $text) => preg_match('/(?<![\p{L}\p{N}])'.preg_quote($stem, '/').'/u', $text) === 1)->keys();
 
-        foreach (array_keys($queryTerms) as $term) {
-            if (str_contains($haystack, $term)) {
-                return true;
+            foreach ($holding as $id) {
+                $coverage[$id] += log(1 + $candidates->count() / $holding->count());
             }
         }
 
-        return false;
+        return $coverage;
+    }
+
+    /** @return array<int, string> plurals folded, so "reconciliations" finds "reconciliation" */
+    private function stems(string $text): array
+    {
+        return array_values(array_unique(array_map(
+            fn ($term) => mb_strlen((string) $term) > 4 && preg_match('/[^s]s$/u', (string) $term) ? mb_substr((string) $term, 0, -1) : (string) $term,
+            array_keys($this->embeddings->terms($text)),
+        )));
     }
 }

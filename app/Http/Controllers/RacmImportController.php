@@ -106,6 +106,22 @@ class RacmImportController extends Controller
         return redirect()->route('racm.import.index', ['pending' => $racmImport->id]);
     }
 
+    /** Who an auditor tab went to, and when, while it can still be said. */
+    public function describeTab(Request $request, RacmImport $racmImport): RedirectResponse
+    {
+        Gate::authorize('racm.import');
+
+        $data = $request->validate([
+            'sheet' => ['required', 'string', 'max:60'],
+            'auditor' => ['nullable', 'string', 'max:255'],
+            'sent_on' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
+        ]);
+
+        $this->snapshots->describeTab($racmImport, $data['sheet'], $data['auditor'] ?? null, $data['sent_on'] ?? null);
+
+        return redirect()->route('racm.import.index', ['pending' => $racmImport->id]);
+    }
+
     /** Work it out again, e.g. after adding a frequency alias. */
     public function recheck(RacmImport $racmImport): RedirectResponse
     {
@@ -167,9 +183,9 @@ class RacmImportController extends Controller
             // Before a commit, the auditor tabs it would keep; after, those it kept.
             'auditor_tabs' => $import->status === 'Committed'
                 ? RacmSnapshot::query()->where('racm_import_id', $import->id)->orderBy('id')->get()
-                    ->map(fn (RacmSnapshot $s) => ['sheet' => $s->sheet, 'rows' => $s->lines_count, 'id' => $s->id, 'reference' => $s->reference])
+                    ->map(fn (RacmSnapshot $s) => ['sheet' => $s->sheet, 'rows' => $s->lines_count, 'auditor' => $s->auditor, 'sent_on' => $s->sent_on?->toDateString(), 'id' => $s->id, 'reference' => $s->reference])
                 : $this->snapshots->tabs($import)
-                    ->map(fn (array $tab) => ['sheet' => $tab['sheet'], 'rows' => $tab['rows']->count(), 'held' => $tab['held']]),
+                    ->map(fn (array $tab) => ['sheet' => $tab['sheet'], 'rows' => $tab['rows']->count(), 'auditor' => $tab['auditor'], 'sent_on' => $tab['sent_on'], 'held' => $tab['held']]),
             'diff' => $import->diff_report ?? [],
             'warnings' => $import->warnings ?? [],
             'error' => $import->error,

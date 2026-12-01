@@ -302,6 +302,7 @@ Route::middleware('auth')->group(function () {
         Route::patch('racm-imports/{racmImport}/rows/{row}', [RacmImportController::class, 'decide'])
             ->scopeBindings()->name('racm.import.decide');
         Route::patch('racm-imports/{racmImport}/account-entities', [RacmImportController::class, 'scope'])->name('racm.import.scope');
+        Route::patch('racm-imports/{racmImport}/auditor-tabs', [RacmImportController::class, 'describeTab'])->name('racm.import.tabs');
         Route::post('racm-imports/{racmImport}/recheck', [RacmImportController::class, 'recheck'])->name('racm.import.recheck');
         Route::post('racm-imports/{racmImport}/commit', [RacmImportController::class, 'commit'])->name('racm.import.commit');
         Route::delete('racm-imports/{racmImport}', [RacmImportController::class, 'discard'])->name('racm.import.discard');

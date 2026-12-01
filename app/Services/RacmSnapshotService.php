@@ -103,6 +103,8 @@ class RacmSnapshotService
             'racm_import_id' => $import->id,
             'sheet' => $tab['sheet'],
             'content_hash' => $tab['hash'],
+            'auditor' => $tab['auditor'],
+            'sent_on' => $tab['sent_on'],
             'notes' => "Kept from {$import->source_name} ({$import->reference}).",
             'created_by' => $actor->id,
         ], $tab['rows']->map(fn (RacmImportTabRow $row) => $row->only(['process_ref', 'process_key', 'row_no', 'fields']))));
@@ -110,6 +112,38 @@ class RacmSnapshotService
         $this->dropTabs($import);
 
         return $kept->values();
+    }
+
+    /**
+     * Record who a staged tab was sent to, and when. Only before the commit:
+     * the snapshot it becomes cannot be changed.
+     */
+    public function describeTab(RacmImport $import, string $sheet, ?string $auditor, ?string $sentOn): RacmImport
+    {
+        return DB::transaction(function () use ($import, $sheet, $auditor, $sentOn) {
+            $import = RacmImport::withoutGlobalScopes()->lockForUpdate()->findOrFail($import->id);
+
+            if ($import->status !== 'Dry Run') {
+                throw ValidationException::withMessages([
+                    'import' => "{$import->reference} is {$import->status}. Start a new import.",
+                ]);
+            }
+
+            $tab = $this->tabs($import)->firstWhere('sheet', $sheet);
+
+            if ($tab === null || $tab['held'] !== null) {
+                throw ValidationException::withMessages(['sheet' => $tab === null
+                    ? 'That tab is not in this workbook.' : "That tab is already held as {$tab['held']}."]);
+            }
+
+            $details = $import->tab_details ?? [];
+            $before = $details[$sheet] ?? null;
+            $details[$sheet] = ['auditor' => $auditor, 'sent_on' => $sentOn];
+            $import->forceFill(['tab_details' => $details])->save();
+            $import->auditAction('racm-import-tab-described', ['sheet' => $sheet, ...($before ?? [])], ['sheet' => $sheet, ...$details[$sheet]]);
+
+            return $import;
+        });
     }
 
     public function dropTabs(RacmImport $import): void
@@ -120,7 +154,7 @@ class RacmSnapshotService
     /**
      * The staged tabs, and which snapshot already holds each one.
      *
-     * @return Collection<int, array{sheet: string, hash: string, held: ?string, rows: Collection<int, RacmImportTabRow>}>
+     * @return Collection<int, array{sheet: string, hash: string, held: ?string, auditor: ?string, sent_on: ?string, rows: Collection<int, RacmImportTabRow>}>
      */
     public function tabs(RacmImport $import): Collection
     {
@@ -132,6 +166,8 @@ class RacmSnapshotService
                 'hash' => $hash,
                 'held' => RacmSnapshot::withoutGlobalScopes()->where('tenant_id', $import->tenant_id)
                     ->where('source', 'workbook')->where('content_hash', $hash)->value('reference'),
+                'auditor' => $import->tab_details[$sheet]['auditor'] ?? null,
+                'sent_on' => $import->tab_details[$sheet]['sent_on'] ?? null,
                 'rows' => $rows->values(),
             ];
         })->values();

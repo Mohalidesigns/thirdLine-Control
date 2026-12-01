@@ -136,5 +136,8 @@ class EmbeddingService
         'such' => 1, 'than' => 1, 'then' => 1, 'these' => 1, 'those' => 1,
         'other' => 1, 'each' => 1, 'any' => 1, 'may' => 1, 'also' => 1,
         'control' => 1, 'controls' => 1,
+        // How a question is asked, not what it is about.
+        'how' => 1, 'who' => 1, 'why' => 1, 'does' => 1, 'did' => 1, 'show' => 1, 'list' => 1,
+        'tell' => 1, 'about' => 1, 'many' => 1, 'give' => 1, 'please' => 1, 'over' => 1,
     ];
 }

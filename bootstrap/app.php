@@ -66,7 +66,9 @@ return Application::configure(basePath: dirname(__DIR__))
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(
-            fn (Request $request) => $request->is('api/*'),
+            // The assistant's calls are made by script: a redirect there
+            // reads as "could not reach it" instead of the reason.
+            fn (Request $request) => $request->is('api/*') || ($request->is('ai/*') && $request->expectsJson()),
         );
 
         // DEF-005: a refused authorisation must leave a record. Returning

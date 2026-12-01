@@ -56,9 +56,9 @@ class AiRetrievalTest extends TestCase
         $this->tenant = Tenant::create(['name' => 'Test Bank', 'status' => 'active', 'data_residency' => 'NG']);
 
         // A Control Officer holds 'view risks'; a Control Owner does not.
-        // That asymmetry is the point of this file: the owner can read the
-        // control library and the incident log, so a blanket denial would
-        // pass these tests trivially. Only the risk register is out of reach.
+        // That asymmetry is the point of this file: the owner can read their
+        // own controls and the incident log, so a blanket denial would pass
+        // these tests trivially. Only the risk register is out of reach.
         $this->officer = $this->makeUser('officer@test.local', 'Control Officer');
         $this->owner = $this->makeUser('owner@test.local', 'Control Owner');
 
@@ -90,6 +90,7 @@ class AiRetrievalTest extends TestCase
             'nature' => 'Manual',
             'frequency' => 'Daily',
             'status' => 'Active',
+            'owner_id' => $this->owner->id,
         ]);
 
         app(KnowledgeIndexer::class)->index($control);

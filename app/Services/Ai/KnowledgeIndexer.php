@@ -345,6 +345,12 @@ class KnowledgeIndexer
             return true;
         }
 
+        // The starter library is not this organisation's control environment
+        // until somebody adopts it.
+        if ($record instanceof Control && $record->is_template) {
+            return true;
+        }
+
         // Draft and withdrawn policies are not the operative text; answering
         // a compliance question from a superseded policy is worse than not
         // answering it.

@@ -59,14 +59,15 @@ export default function AtlasChat() {
 
             setTurns((prev) => [
                 ...prev,
-                response.ok
+                response.ok && !body.error
                     ? { role: 'assistant', ...body }
                     : { role: 'assistant', error: body.message ?? 'Atlas could not answer that.' },
             ]);
         } catch {
+            // No body, or not JSON: a proxy gave up, or the page is offline.
             setTurns((prev) => [
                 ...prev,
-                { role: 'assistant', error: 'Could not reach Atlas. Check your connection and try again.' },
+                { role: 'assistant', error: 'Atlas did not answer. Try again, or ask a shorter question.' },
             ]);
         } finally {
             setLoading(false);
@@ -178,6 +179,29 @@ export default function AtlasChat() {
     );
 }
 
+function Records({ records }) {
+    return (
+        <ul className="mt-1 space-y-1">
+            {records.map((record) => {
+                const name = record.reference || `${record.label} #${record.record_id}`;
+
+                return (
+                    <li key={`${record.record_type}-${record.record_id}`} className="text-xs">
+                        {record.route ? (
+                            <Link href={route(record.route, record.record_id)} className="font-mono text-[var(--color-primary)] hover:underline">
+                                {name}
+                            </Link>
+                        ) : (
+                            <span className="font-mono text-gray-600">{name}</span>
+                        )}
+                        {record.title && <span className="ms-1.5 text-gray-500">{record.title.replace(`${record.reference} — `, '')}</span>}
+                    </li>
+                );
+            })}
+        </ul>
+    );
+}
+
 function AtlasAnswer({ turn }) {
     if (turn.error) {
         return (
@@ -198,6 +222,12 @@ function AtlasAnswer({ turn }) {
                     Nothing you can open covers it. Someone with wider access may be able to, or the records may
                     not exist yet — I won&rsquo;t guess.
                 </p>
+                {!!turn.related?.length && (
+                    <>
+                        <p className="mt-2 text-xs text-amber-900">The closest records I found:</p>
+                        <Records records={turn.related} />
+                    </>
+                )}
             </div>
         );
     }
@@ -213,25 +243,9 @@ function AtlasAnswer({ turn }) {
             )}
 
             {!!turn.citations?.length && (
-                <ul className="mt-2.5 space-y-1 border-t border-gray-200 pt-2">
-                    {turn.citations.map((citation) => (
-                        <li key={`${citation.record_type}-${citation.record_id}`} className="text-xs">
-                            {citation.route ? (
-                                <Link
-                                    href={route(citation.route, citation.record_id)}
-                                    className="font-mono text-[var(--color-primary)] hover:underline"
-                                >
-                                    {citation.reference || `${citation.label} #${citation.record_id}`}
-                                </Link>
-                            ) : (
-                                <span className="font-mono text-gray-600">
-                                    {citation.reference || `${citation.label} #${citation.record_id}`}
-                                </span>
-                            )}
-                            {citation.title && <span className="ml-1.5 text-gray-500">{citation.title}</span>}
-                        </li>
-                    ))}
-                </ul>
+                <div className="mt-2.5 border-t border-gray-200 pt-1">
+                    <Records records={turn.citations} />
+                </div>
             )}
 
             {!!turn.suggested_actions?.length && (

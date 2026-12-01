@@ -368,6 +368,37 @@ class RacmAssuranceTest extends TestCase
         Notification::assertNothingSent();
     }
 
+    public function test_the_auditor_and_date_of_a_tab_are_recorded_before_the_commit_only(): void
+    {
+        $import = $this->dryRun($this->workbook([$this->row('ZZ1')], [
+            'Sent to auditor 1' => [$this->row('ZZ1')], 'Sent to auditor 2' => [$this->row('ZZ1', ['Control Description' => 'Other'])],
+        ]));
+        $describe = fn (array $with = [], ?RacmImport $on = null) => $this->patch(route('racm.import.tabs', $on ?? $import), [
+            'sheet' => 'Sent to auditor 1', 'auditor' => 'Audit LLP', 'sent_on' => '2026-10-01', ...$with,
+        ]);
+
+        $describe()->assertForbidden();
+        $this->actingAs($this->admin);
+        $describe(['sent_on' => now()->addDay()->toDateString()])->assertSessionHasErrors('sent_on');
+        $describe(['sheet' => 'Consolidated'])->assertSessionHasErrors('sheet');
+        $describe()->assertSessionHasNoErrors();
+        $this->assertTrue(AuditTrail::where('action', 'racm-import-tab-described')->exists());
+
+        app(RacmImportService::class)->commit($import->fresh(), $this->admin);
+
+        $kept = RacmSnapshot::orderBy('id')->get();
+        $this->assertSame(['Audit LLP', '2026-10-01'], [$kept[0]->auditor, $kept[0]->sent_on->toDateString()]);
+        $this->assertSame([null, null], [$kept[1]->auditor, $kept[1]->sent_on]);
+        $describe()->assertSessionHasErrors('import');
+
+        // A tab already held keeps what was recorded with it.
+        $again = $this->dryRun($this->workbook([$this->row('ZZ1')], ['Sent to auditor 1' => [$this->row('ZZ1')]]));
+        $describe(['auditor' => 'Other LLP'], $again)->assertSessionHasErrors('sheet');
+
+        $this->actingAs($this->user('System Administrator', Tenant::create(['name' => 'Other Bank', 'status' => 'active'])));
+        $describe([], $again)->assertNotFound();
+    }
+
     public function test_a_discarded_import_keeps_no_tab_and_comments_are_never_kept(): void
     {
         $path = $this->workbook([$this->row('ZZ1')], ['Sent to auditor' => [$this->row('ZZ1')]]);
