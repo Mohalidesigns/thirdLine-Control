@@ -26,7 +26,7 @@ class RacmWorkbookReader
 
     public const OTHER = 'Consolidated - Sent';
 
-    /** Auditor batches: compared with the master, never imported (phase 4). */
+    /** Auditor batches: compared with the master, kept as snapshots, never imported. */
     public const SNAPSHOT_PREFIX = 'sent to auditor';
 
     private const MAX_ROWS = 5000;
@@ -351,6 +351,12 @@ class RacmWorkbookReader
     public static function key(?string $value): string
     {
         return mb_strtoupper(preg_replace('/\s+/u', '', self::line($value)));
+    }
+
+    /** @return array<int, string> every field, in the client's column order (A–Y) */
+    public static function fieldNames(): array
+    {
+        return array_keys(self::HEADERS);
     }
 
     /** @return array<int, string> the assertion fields, in matrix order */

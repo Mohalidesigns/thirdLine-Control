@@ -45,6 +45,8 @@ use App\Http\Controllers\FrameworkController;
 use App\Http\Controllers\FrameworkRequirementController;
 use App\Http\Controllers\GroupDashboardController;
 use App\Http\Controllers\HealthController;
+use App\Http\Controllers\IcfrScopeController;
+use App\Http\Controllers\IcfrTestPlanController;
 use App\Http\Controllers\ImportController;
 use App\Http\Controllers\ImprovementActionController;
 use App\Http\Controllers\IncidentController;
@@ -79,6 +81,7 @@ use App\Http\Controllers\PushSubscriptionController;
 use App\Http\Controllers\PwaController;
 use App\Http\Controllers\RacmController;
 use App\Http\Controllers\RacmImportController;
+use App\Http\Controllers\RacmSnapshotController;
 use App\Http\Controllers\RegulatoryChangeController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\ReportDefinitionController;
@@ -273,7 +276,19 @@ Route::middleware('auth')->group(function () {
         Route::get('racm/export', [RacmController::class, 'export'])
             ->middleware('permission:export reports')->name('racm.export');
 
+        Route::get('racm-snapshots', [RacmSnapshotController::class, 'index'])->name('racm.snapshots.index');
+        Route::get('racm-snapshots/{racmSnapshot}', [RacmSnapshotController::class, 'show'])->name('racm.snapshots.show');
+        Route::get('racm-snapshots/{racmSnapshot}/export', [RacmSnapshotController::class, 'export'])
+            ->middleware('permission:export reports')->name('racm.snapshots.export');
+        Route::get('icfr-scope', [IcfrScopeController::class, 'index'])->name('icfr.scope.index');
+        Route::put('icfr-scope/{financialStatementItem}', [IcfrScopeController::class, 'update'])
+            ->middleware('permission:scope icfr')->name('icfr.scope.update');
+        Route::get('icfr-test-plan', [IcfrTestPlanController::class, 'index'])->name('icfr.test-plan.index');
+        Route::post('racm/lines/{racmLine}/exceptions', [RacmController::class, 'raise'])->name('racm.lines.raise');
+
         Route::middleware('permission:manage racm')->group(function () {
+            Route::post('racm-snapshots', [RacmSnapshotController::class, 'store'])->name('racm.snapshots.store');
+            Route::post('icfr-test-plan', [IcfrTestPlanController::class, 'store'])->name('icfr.test-plan.store');
             Route::get('racm/options', [RacmController::class, 'options'])->name('racm.options');
             Route::post('racm/lines', [RacmController::class, 'store'])->name('racm.lines.store');
             Route::put('racm/lines/{racmLine}', [RacmController::class, 'update'])->name('racm.lines.update');

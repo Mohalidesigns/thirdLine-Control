@@ -10,13 +10,15 @@ import PageHeader from '@/Components/PageHeader';
 import Pagination from '@/Components/Pagination';
 import PrimaryButton from '@/Components/PrimaryButton';
 import SecondaryButton from '@/Components/SecondaryButton';
+import SelectInput from '@/Components/SelectInput';
 import StatCard from '@/Components/StatCard';
 import StatusBadge from '@/Components/StatusBadge';
 import TabBar from '@/Components/TabBar';
+import TextArea from '@/Components/TextArea';
 import TextInput from '@/Components/TextInput';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { Head, Link, router, useForm } from '@inertiajs/react';
-import { Check, Download, Pencil, Plus, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, Archive, Check, Download, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
 
 const SHORT = {
@@ -28,6 +30,10 @@ const SHORT = {
     valuation_allocation: 'V/A',
     presentation_disclosure: 'P/D',
 };
+
+const ORIGINS = { tested: 'Tested here', assessed: 'Assessed here', stated: 'Client-stated, not tested here' };
+
+const DIMENSIONS = { design: 'Design', operating: 'Operating effectiveness' };
 
 function Detail({ label, children }) {
     return (
@@ -49,12 +55,16 @@ export default function Index({
     statuses = [],
     accounts = [],
     entities = [],
+    severities = [],
+    users = [],
     can = {},
 }) {
     const [tab, setTab] = useState('matrix');
     const [open, setOpen] = useState(null);
     const [editing, setEditing] = useState(null);
     const [removing, setRemoving] = useState(null);
+    const [freezing, setFreezing] = useState(false);
+    const [raising, setRaising] = useState(null);
     const [busy, setBusy] = useState(false);
 
     // Laravel sends an empty filter set as [].
@@ -81,6 +91,12 @@ export default function Index({
                                 <Download className="me-1.5 h-4 w-4" aria-hidden="true" />
                                 Export to Excel
                             </a>
+                        )}
+                        {can.manage && lines.total > 0 && (
+                            <SecondaryButton type="button" onClick={() => setFreezing(true)}>
+                                <Archive className="me-1.5 h-4 w-4" aria-hidden="true" />
+                                Auditor snapshot
+                            </SecondaryButton>
                         )}
                         {can.import && (
                             <Link href={route('racm.import.index')} className="btn-secondary">
@@ -218,6 +234,12 @@ export default function Index({
                                                     </td>
                                                     <td>
                                                         <StatusBadge status={line.control?.deleted ? 'Deleted' : line.control?.status} />
+                                                        {line.failures.length > 0 && (
+                                                            <span className="mt-1 flex items-center gap-1 text-xs text-amber-700">
+                                                                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                                                {line.failures.every((f) => f.origin === 'stated') ? 'Client-stated failure' : 'Rated failing'}
+                                                            </span>
+                                                        )}
                                                     </td>
                                                 </tr>
                                                 {open === line.id && (
@@ -253,6 +275,43 @@ export default function Index({
                                                                     {line.control && `${line.control.design_effectiveness} / ${line.control.operating_effectiveness}`}
                                                                 </Detail>
                                                             </dl>
+                                                            {line.failures.length > 0 && (
+                                                                <ul className="mb-3 space-y-2">
+                                                                    {line.failures.map((failure) => (
+                                                                        <li
+                                                                            key={failure.key}
+                                                                            className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-white px-3 py-2 text-sm"
+                                                                        >
+                                                                            <span>
+                                                                                {DIMENSIONS[failure.dimension]}: {failure.value}
+                                                                            </span>
+                                                                            <span className="text-gray-500">
+                                                                                {ORIGINS[failure.kind]}
+                                                                                {failure.import && ` (${failure.import})`}
+                                                                            </span>
+                                                                            {failure.note && <span className="w-full text-xs text-gray-500">{failure.note}</span>}
+                                                                            {failure.exception ? (
+                                                                                <Link
+                                                                                    href={route('exceptions.show', failure.exception.id)}
+                                                                                    className="text-[var(--color-primary)] hover:underline"
+                                                                                >
+                                                                                    {failure.exception.reference} · {failure.exception.status}
+                                                                                </Link>
+                                                                            ) : (
+                                                                                can.raise && (
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        className="text-[var(--color-primary)] hover:underline"
+                                                                                        onClick={() => setRaising({ line, failure })}
+                                                                                    >
+                                                                                        Raise exception
+                                                                                    </button>
+                                                                                )
+                                                                            )}
+                                                                        </li>
+                                                                    ))}
+                                                                </ul>
+                                                            )}
                                                             {can.manage && (
                                                                 <div className="flex gap-2 pb-2">
                                                                     <SecondaryButton type="button" onClick={() => setEditing(line)}>
@@ -333,6 +392,10 @@ export default function Index({
                 <LineForm line={editing} assertions={columns} accounts={accounts} onClose={() => setEditing(null)} />
             )}
 
+            {freezing && <SnapshotForm filters={current} rows={lines.total} onClose={() => setFreezing(false)} />}
+
+            {raising && <RaiseForm {...raising} severities={severities} users={users} onClose={() => setRaising(null)} />}
+
             <ConfirmDialog
                 show={removing !== null}
                 title="Remove this row from the matrix?"
@@ -355,6 +418,149 @@ export default function Index({
                 }
             />
         </AuthenticatedLayout>
+    );
+}
+
+function SnapshotForm({ filters, rows, onClose }) {
+    const today = new Date().toISOString().slice(0, 10);
+    const form = useForm({ name: '', auditor: '', sent_on: today, notes: '', filters });
+    const { data, setData, errors, processing } = form;
+    const filtered = Object.values(filters).some(Boolean);
+
+    return (
+        <Modal show title="Keep an auditor snapshot" onClose={onClose}>
+            <form
+                className="space-y-4"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    form.post(route('racm.snapshots.store'));
+                }}
+            >
+                <p className="text-sm text-[var(--color-text-secondary)]">
+                    Freezes {rows} row(s) as they read now{filtered && ', using the filters on this screen'}. It cannot be changed or deleted
+                    afterwards.
+                </p>
+                <div>
+                    <InputLabel htmlFor="snapshot-name" value="Name" required />
+                    <TextInput id="snapshot-name" value={data.name} onChange={(e) => setData('name', e.target.value)} />
+                    <InputError message={errors.name} className="mt-1" />
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                        <InputLabel htmlFor="snapshot-auditor" value="Auditor" required />
+                        <TextInput id="snapshot-auditor" value={data.auditor} onChange={(e) => setData('auditor', e.target.value)} />
+                        <InputError message={errors.auditor} className="mt-1" />
+                    </div>
+                    <div>
+                        <InputLabel htmlFor="snapshot-sent" value="Date sent" required />
+                        <TextInput id="snapshot-sent" type="date" max={today} value={data.sent_on} onChange={(e) => setData('sent_on', e.target.value)} />
+                        <InputError message={errors.sent_on} className="mt-1" />
+                    </div>
+                </div>
+                <div>
+                    <InputLabel htmlFor="snapshot-notes" value="Notes" />
+                    <TextArea id="snapshot-notes" value={data.notes} onChange={(e) => setData('notes', e.target.value)} />
+                    <InputError message={errors.notes} className="mt-1" />
+                </div>
+                <div className="flex justify-end gap-2">
+                    <SecondaryButton type="button" onClick={onClose}>
+                        Cancel
+                    </SecondaryButton>
+                    <PrimaryButton disabled={processing}>Keep snapshot</PrimaryButton>
+                </div>
+            </form>
+        </Modal>
+    );
+}
+
+const CLOSURE_DAYS = { Critical: 7, High: 14, Medium: 30, Low: 60 };
+
+const dateIn = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+
+function RaiseForm({ line, failure, severities, users, onClose }) {
+    const severity = failure.value === 'Partially Effective' ? 'Medium' : 'High';
+    const form = useForm({
+        failure: failure.key,
+        title: `${line.control?.control_ref ?? line.process_ref}: ${DIMENSIONS[failure.dimension].toLowerCase()} ${failure.value.toLowerCase()}`,
+        description: '',
+        severity,
+        owner_id: '',
+        target_closure_date: dateIn(CLOSURE_DAYS[severity]),
+    });
+    const { data, setData, errors, processing } = form;
+
+    return (
+        <Modal show title="Raise an exception" onClose={onClose}>
+            <form
+                className="space-y-4"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    form.post(route('racm.lines.raise', line.id), { preserveScroll: true, preserveState: true, onSuccess: onClose });
+                }}
+            >
+                <p className={`rounded-lg p-3 text-sm ${failure.origin === 'stated' ? 'bg-amber-50 text-amber-900' : 'bg-gray-50'}`}>
+                    {ORIGINS[failure.kind]}: {DIMENSIONS[failure.dimension].toLowerCase()} &ldquo;{failure.value}&rdquo;
+                    {failure.origin === 'stated' && '. The exception says so, and the control’s rating does not change.'}
+                    {failure.note && <span className="mt-1 block">{failure.note}</span>}
+                </p>
+                <div>
+                    <InputLabel htmlFor="raise-title" value="Title" required />
+                    <TextInput id="raise-title" value={data.title} onChange={(e) => setData('title', e.target.value)} />
+                    <InputError message={errors.title} className="mt-1" />
+                </div>
+                <div>
+                    <InputLabel htmlFor="raise-description" value="What failed, and why this is being raised" required />
+                    <TextArea id="raise-description" value={data.description} onChange={(e) => setData('description', e.target.value)} />
+                    <InputError message={errors.description} className="mt-1" />
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div>
+                        <InputLabel htmlFor="raise-severity" value="Severity" required />
+                        <SelectInput
+                            id="raise-severity"
+                            value={data.severity}
+                            onChange={(e) =>
+                                setData((d) => ({ ...d, severity: e.target.value, target_closure_date: dateIn(CLOSURE_DAYS[e.target.value] ?? 30) }))
+                            }
+                        >
+                            {severities.map((s) => (
+                                <option key={s}>{s}</option>
+                            ))}
+                        </SelectInput>
+                        <InputError message={errors.severity} className="mt-1" />
+                    </div>
+                    <div>
+                        <InputLabel htmlFor="raise-owner" value="Owner" />
+                        <SelectInput id="raise-owner" value={data.owner_id} onChange={(e) => setData('owner_id', e.target.value)}>
+                            <option value="">Control owner, if any</option>
+                            {users.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                    {u.name}
+                                </option>
+                            ))}
+                        </SelectInput>
+                        <InputError message={errors.owner_id} className="mt-1" />
+                    </div>
+                    <div>
+                        <InputLabel htmlFor="raise-date" value="Close by" required />
+                        <TextInput
+                            id="raise-date"
+                            type="date"
+                            value={data.target_closure_date}
+                            onChange={(e) => setData('target_closure_date', e.target.value)}
+                        />
+                        <InputError message={errors.target_closure_date} className="mt-1" />
+                    </div>
+                </div>
+                <InputError message={errors.failure} />
+                <div className="flex justify-end gap-2">
+                    <SecondaryButton type="button" onClick={onClose}>
+                        Cancel
+                    </SecondaryButton>
+                    <PrimaryButton disabled={processing}>Raise exception</PrimaryButton>
+                </div>
+            </form>
+        </Modal>
     );
 }
 

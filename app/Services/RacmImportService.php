@@ -96,6 +96,7 @@ class RacmImportService
         private FrequencyResolver $frequencies,
         private ControlService $controls,
         private RacmService $racm,
+        private RacmSnapshotService $snapshots,
     ) {}
 
     // ── The run ──────────────────────────────────────────────────────
@@ -130,6 +131,7 @@ class RacmImportService
             ]);
 
             $this->stage($import, $workbook, $includeComments);
+            $this->snapshots->stageTabs($import, $workbook['snapshots']);
 
             return $this->replan($import);
         });
@@ -274,6 +276,7 @@ class RacmImportService
                 }
 
                 $written = $this->apply($import, $plan, $actor);
+                $kept = $this->snapshots->keepTabs($import, $actor);
 
                 $import->forceFill([
                     ...$written,
@@ -287,6 +290,7 @@ class RacmImportService
                     'reference' => $import->reference,
                     ...$written,
                     'rows_total' => $import->rows_total,
+                    'auditor_tabs_kept' => $kept->pluck('reference')->all(),
                     'conflicts_left_at_default' => collect($plan['rows'])
                         ->flatMap(fn ($e) => $e['conflicts'])->where('by', 'default')->count(),
                 ]);
@@ -321,6 +325,7 @@ class RacmImportService
         }
 
         $import->forceFill(['status' => 'Discarded'])->save();
+        $this->snapshots->dropTabs($import);
         $import->auditAction('racm-import-discarded');
 
         return $import;
@@ -643,7 +648,8 @@ class RacmImportService
         ];
     }
 
-    private function sameAnswer(string $field, string $a, string $b, int $tenantId): bool
+    /** Whether two spellings of a field say the same thing. Snapshots compare with it too. */
+    public function sameAnswer(string $field, string $a, string $b, int $tenantId): bool
     {
         if (Reader::fold($a) === Reader::fold($b)) {
             return true;
@@ -1482,7 +1488,7 @@ class RacmImportService
         $differences = $entries->flatMap(fn ($e) => collect($e['row']->differences)->map(fn ($d) => [...$d, 'ref' => $e['row']->process_ref]));
 
         if ($differences->isNotEmpty()) {
-            $add('Auditor batches differ from the master. They are not imported; the master is used.', $differences->groupBy('sheet')->map(
+            $add('Auditor batches differ from the master. They are kept as snapshots and not imported; the master is used.', $differences->groupBy('sheet')->map(
                 fn ($set, $sheet) => sprintf('%s: %d row(s) — %s', $sheet, $set->count(), $set->flatMap(fn ($d) => $d['fields'])->countBy()
                     ->map(fn ($n, $field) => (self::LABELS[$field] ?? RacmLine::ASSERTIONS[$field] ?? $field)." {$n}")->implode(', ')),
             ));

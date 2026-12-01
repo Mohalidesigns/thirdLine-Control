@@ -126,6 +126,9 @@ class AppServiceProvider extends ServiceProvider
         Gate::define('racm.manage', [RacmPolicy::class, 'manage']);
         Gate::define('racm.add', [RacmPolicy::class, 'add']);
         Gate::define('racm.import', [RacmPolicy::class, 'import']);
+        Gate::define('racm.raise', [RacmPolicy::class, 'raise']);
+        Gate::define('racm.plan', [RacmPolicy::class, 'plan']);
+        Gate::define('racm.scope', [RacmPolicy::class, 'scope']);
 
         // CR2-A: a newly created Branch unit is provisioned under Branch
         // Control immediately, not on the next nightly sync.

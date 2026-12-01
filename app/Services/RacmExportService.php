@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Control;
 use App\Models\RacmImportRow;
 use App\Models\RacmLine;
+use App\Models\RacmSnapshot;
 use App\Models\Tenant;
 use Illuminate\Support\Collection;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -114,6 +115,78 @@ class RacmExportService
         }
     }
 
+    /**
+     * CR-05 phase 4: an auditor snapshot back out as the workbook it was.
+     * Client columns only — the snapshot holds what was sent, nothing more.
+     */
+    public function streamSnapshot(RacmSnapshot $snapshot, Tenant $tenant): StreamedResponse
+    {
+        $book = $this->buildSnapshot($snapshot, $tenant);
+        $name = preg_replace('/[^\w\- ]+/u', '', $snapshot->reference.' '.$snapshot->name);
+
+        return new StreamedResponse(function () use ($book) {
+            (new Xlsx($book))->save('php://output');
+        }, 200, [
+            'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition' => 'attachment; filename="'.trim($name).'.xlsx"',
+        ]);
+    }
+
+    public function buildSnapshot(RacmSnapshot $snapshot, Tenant $tenant): Spreadsheet
+    {
+        $book = new Spreadsheet;
+        $sheet = $book->getActiveSheet()->setTitle(RacmWorkbookReader::MASTER);
+        $headings = self::CLIENT_HEADINGS;
+        $fields = RacmWorkbookReader::fieldNames();
+        $last = Coordinate::stringFromColumnIndex(count($headings));
+
+        $sheet->setCellValue('A1', 'RISK & CONTROL MATRIX — AUDITOR SNAPSHOT');
+        $sheet->setCellValue('A2', 'Company');
+        $sheet->setCellValueExplicit('E2', $tenant->name, DataType::TYPE_STRING);
+        $sheet->setCellValue('A3', 'Snapshot');
+        $sheet->setCellValueExplicit('E3', $snapshot->reference.' — '.$snapshot->name, DataType::TYPE_STRING);
+        $sheet->setCellValue('A4', 'Sent');
+        $sheet->setCellValueExplicit('E4', trim(($snapshot->sent_on?->toDateString() ?? 'date not recorded')
+            .($snapshot->auditor ? ' to '.$snapshot->auditor : '')), DataType::TYPE_STRING);
+        $sheet->setCellValue('H6', 'Assertions');
+        $sheet->mergeCells('H6:N6');
+
+        $row = 7;
+        $this->write($sheet, $row, $headings);
+
+        foreach ($snapshot->lines as $line) {
+            $this->write($sheet, ++$row, array_map(fn (string $field) => $line->fields[$field] ?? null, $fields));
+        }
+
+        $sheet->getStyle('A1')->getFont()->setBold(true)->setSize(14);
+        $sheet->getStyle("A7:{$last}7")->getFont()->setBold(true)->getColor()->setRGB('FFFFFF');
+        $sheet->getStyle("A7:{$last}7")->getFill()->setFillType(Fill::FILL_SOLID)->getStartColor()->setRGB('1A365D');
+        $sheet->getStyle("A7:{$last}{$row}")->getAlignment()->setWrapText(true)->setVertical(Alignment::VERTICAL_TOP);
+
+        foreach ($headings as $i => $heading) {
+            $sheet->getColumnDimensionByColumn($i + 1)->setWidth(self::WIDTHS[$heading] ?? 16);
+        }
+
+        $sheet->freezePane('C8');
+        $sheet->setAutoFilter("A7:{$last}{$row}");
+
+        return $book;
+    }
+
+    /**
+     * The client's 25 columns for one line, by RacmWorkbookReader field
+     * name: what an auditor snapshot freezes and what the export writes.
+     *
+     * @return array<string, ?string>
+     */
+    public function fields(RacmLine $line, ?RacmImportRow $stated): array
+    {
+        return array_combine(
+            RacmWorkbookReader::fieldNames(),
+            array_slice($this->values($line, $stated), 0, count(self::CLIENT_HEADINGS)),
+        );
+    }
+
     private function values(RacmLine $line, ?RacmImportRow $stated): array
     {
         $control = $line->control;
@@ -164,7 +237,7 @@ class RacmExportService
     }
 
     /** @return Collection<string, RacmImportRow> what the last committed workbook said, by process */
-    private function stated(int $tenantId): Collection
+    public function stated(int $tenantId): Collection
     {
         return RacmImportRow::query()
             ->whereHas('import', fn ($q) => $q->withoutGlobalScopes()->where('tenant_id', $tenantId)->where('status', 'Committed'))

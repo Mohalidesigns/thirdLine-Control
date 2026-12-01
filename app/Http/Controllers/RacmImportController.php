@@ -5,7 +5,9 @@ namespace App\Http\Controllers;
 use App\Models\Entity;
 use App\Models\RacmImport;
 use App\Models\RacmImportRow;
+use App\Models\RacmSnapshot;
 use App\Services\RacmImportService;
+use App\Services\RacmSnapshotService;
 use App\Services\RacmWorkbookReader;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -20,6 +22,7 @@ class RacmImportController extends Controller
     public function __construct(
         private RacmImportService $service,
         private RacmWorkbookReader $reader,
+        private RacmSnapshotService $snapshots,
     ) {}
 
     public function index(Request $request): Response
@@ -161,6 +164,12 @@ class RacmImportController extends Controller
             ...$this->summarise($import),
             'committed_by' => $import->committer?->name,
             'sheets' => $import->sheets ?? [],
+            // Before a commit, the auditor tabs it would keep; after, those it kept.
+            'auditor_tabs' => $import->status === 'Committed'
+                ? RacmSnapshot::query()->where('racm_import_id', $import->id)->orderBy('id')->get()
+                    ->map(fn (RacmSnapshot $s) => ['sheet' => $s->sheet, 'rows' => $s->lines_count, 'id' => $s->id, 'reference' => $s->reference])
+                : $this->snapshots->tabs($import)
+                    ->map(fn (array $tab) => ['sheet' => $tab['sheet'], 'rows' => $tab['rows']->count(), 'held' => $tab['held']]),
             'diff' => $import->diff_report ?? [],
             'warnings' => $import->warnings ?? [],
             'error' => $import->error,

@@ -326,6 +326,38 @@ class Control extends Model
             ->first();
     }
 
+    /**
+     * What this platform itself last concluded: a published test rating or
+     * an assessment of the control, whichever is later (CR-05 phase 4). A
+     * client's own statement is never one of these.
+     *
+     * @param  'design'|'operating'  $dimension
+     * @return array{value: string, kind: 'tested'|'assessed', at: ?string, key: string, period: ?string}|null
+     */
+    public function ownRating(string $dimension): ?array
+    {
+        $column = "{$dimension}_effectiveness";
+        $published = $this->relationLoaded('effectivenessRatings')
+            ? $this->effectivenessRatings->where('status', 'Published')->sortByDesc('approved_at')->first()
+            : $this->latestPublishedRating();
+        $unrated = [null, '', 'Not Tested', 'Not Assessed'];
+
+        $tested = $published && ! in_array($published->{$column}, $unrated, true) ? [
+            'value' => $published->{$column}, 'kind' => 'tested',
+            'at' => $published->approved_at?->toDateTimeString(),
+            'key' => "rating-{$published->id}", 'period' => $published->period_label,
+        ] : null;
+        $assessed = ! in_array($this->{$column}, $unrated, true) ? [
+            'value' => $this->{$column}, 'kind' => 'assessed',
+            'at' => $this->last_assessed_at?->toDateTimeString(),
+            'key' => 'assessed-'.($this->last_assessed_at?->timestamp ?? 0), 'period' => null,
+        ] : null;
+
+        return $tested && $assessed
+            ? ($assessed['at'] > $tested['at'] ? $assessed : $tested)
+            : ($tested ?? $assessed);
+    }
+
     public function scopeActive(Builder $query): Builder
     {
         return $query->where('status', 'Active');

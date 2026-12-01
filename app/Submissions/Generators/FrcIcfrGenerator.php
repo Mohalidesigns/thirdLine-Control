@@ -5,6 +5,8 @@ namespace App\Submissions\Generators;
 use App\Models\Control;
 use App\Models\ControlException;
 use App\Models\User;
+use App\Services\IcfrScopeService;
+use App\Services\RacmFailureService;
 use App\Submissions\DeficiencyAggregator;
 use App\Submissions\GeneratedPack;
 use App\Submissions\SubmissionGenerator;
@@ -14,10 +16,12 @@ use App\Submissions\SubmissionGenerator;
  *
  * The report is the end of a top-down chain: significant accounts →
  * processes → risks → controls → test results → deficiency evaluation and
- * aggregation → conclusion. This generator walks the last four links from
- * live data and leaves the first two to the officer, because the platform
- * does not know which accounts are significant to these financial
- * statements.
+ * aggregation → conclusion. Where the tenant keeps a risk and control matrix
+ * (CR-05) the whole chain is read from it: management's recorded decision on
+ * each account, and what the matrix hangs under it. Without one, this
+ * generator walks the last four links from live data and leaves the first
+ * two to the officer, because the platform does not then know which accounts
+ * are significant to these financial statements.
  *
  * The conclusion is never computed. A material weakness disclosed means
  * management has concluded ICFR was not effective — that sentence is signed
@@ -25,6 +29,8 @@ use App\Submissions\SubmissionGenerator;
  */
 class FrcIcfrGenerator extends SubmissionGenerator
 {
+    public function __construct(private IcfrScopeService $scoping) {}
+
     public function packType(): string
     {
         return 'FRC/ICFR';
@@ -79,18 +85,24 @@ class FrcIcfrGenerator extends SubmissionGenerator
         [, $unverified] = $this->splitByVerification($this->requirements());
 
         $aggregator = new DeficiencyAggregator($this->escalationThreshold($user));
-        $evaluation = $aggregator->aggregate($this->deficiencies($aggregator));
+        $tenantId = (int) $user->tenant_id;
+        $scope = $this->scoping->hasMatrix($user) ? $this->scoping->scope($tenantId) : null;
+        $areas = $scope ? $this->scoping->areas($tenantId) : null;
+
+        [$counted, $outside] = $this->within($this->deficiencies($aggregator, $scope !== null), $areas);
+        $evaluation = $aggregator->aggregate($counted);
+        $evaluation['escalations'] = $this->keyed($evaluation['escalations'], $areas);
 
         $sections = $this->mergeExisting([
             $this->responsibilitySection($entity, $period),
             $this->frameworkSection(),
-            $this->scopingSection(),
-            $this->testingSection(),
-            $this->deficiencySection($evaluation, $aggregator),
+            $scope ? $this->matrixScopingSection($scope) : $this->scopingSection(),
+            $this->testingSection($scope),
+            $this->deficiencySection($evaluation, $aggregator, $scope ? $outside : null),
             $this->conclusionSection($evaluation),
-        ], $options['existing'] ?? []);
+        ], $this->typed($options['existing'] ?? []));
 
-        $errors = $this->conclusionErrors($sections, $evaluation);
+        $errors = [...$this->scopeErrors($scope, $outside), ...$this->conclusionErrors($sections, $evaluation)];
 
         if ($unverified !== []) {
             $errors[] = $this->error(
@@ -168,9 +180,58 @@ class FrcIcfrGenerator extends SubmissionGenerator
         ]);
     }
 
-    private function testingSection(): array
+    /** The same fields, answered from the matrix instead of by the officer. */
+    private function matrixScopingSection(array $scope): array
     {
-        $ratings = Control::query()
+        // Null, not an empty list: a scope nobody has decided is unanswered.
+        $accounts = $scope['accounts']->map(fn (array $a) => [
+            $a['name'], $a['basis'], implode(', ', $a['assertions']), implode(', ', $a['processes']),
+        ])->all() ?: null;
+        $processes = $scope['processes']->map(fn (array $p) => [
+            $p['name'], implode('; ', $p['owners']), $p['key_controls'],
+        ])->all() ?: null;
+        $inactive = $scope['key_not_active']->count();
+
+        return $this->section('SCOPE', 'Top-down scoping', [
+            $this->field('significant_accounts', 'Significant accounts and disclosures', $accounts, true, 'system',
+                'From the risk and control matrix and the significance recorded for each account.'),
+            $this->field('in_scope_processes', 'In-scope processes', $processes, true, 'system'),
+            $this->field('key_control_population', 'Key controls in the population', $scope['key']->count(), true, 'system',
+                'Active key controls on the matrix under a significant account.'),
+            $this->field('key_controls_not_active', 'In-scope key controls not yet approved', $inactive, false, 'system',
+                $inactive > 0 ? 'Outside the population until they are approved.' : null),
+            $this->field('significance_decisions', 'Significance decisions', $scope['all']->map(fn (array $a) => [
+                $a['name'],
+                match ($a['is_significant']) {
+                    true => 'Significant', false => 'Not significant', default => 'Not decided'
+                },
+                $a['basis'], $a['decided_by'], $a['decided_at'],
+            ])->all(), false, 'system'),
+        ], [
+            'row_templates' => [
+                'significant_accounts' => ['Account or disclosure', 'Materiality basis', 'Assertions', 'Process'],
+                'in_scope_processes' => ['Process', 'Owner', 'Key controls'],
+                'significance_decisions' => ['Account or disclosure', 'Decision', 'Basis', 'Decided by', 'Date'],
+            ],
+        ]);
+    }
+
+    /** @return object{effective: int, partial: int, ineffective: int, untested: int} */
+    private function matrixRatings(array $scope): object
+    {
+        $count = $scope['key']->countBy(fn (Control $c) => $c->ownRating('operating')['value'] ?? 'Not Tested');
+
+        return (object) [
+            'effective' => $count['Effective'] ?? 0,
+            'partial' => $count['Partially Effective'] ?? 0,
+            'ineffective' => $count['Ineffective'] ?? 0,
+            'untested' => $count['Not Tested'] ?? 0,
+        ];
+    }
+
+    private function testingSection(?array $scope): array
+    {
+        $ratings = $scope ? $this->matrixRatings($scope) : Control::query()
             ->where('is_template', false)
             ->where('status', 'Active')
             ->where('is_key_control', true)
@@ -195,14 +256,18 @@ class FrcIcfrGenerator extends SubmissionGenerator
         ]);
     }
 
-    private function deficiencySection(array $evaluation, DeficiencyAggregator $aggregator): array
+    /** @param  array<int, array<string, mixed>>|null  $outside  null without a matrix */
+    private function deficiencySection(array $evaluation, DeficiencyAggregator $aggregator, ?array $outside): array
     {
         $rows = array_map(fn (array $deficiency) => [
             $deficiency['reference'],
-            $deficiency['area'],
+            implode(', ', $deficiency['areas'] ?? [$deficiency['area']]),
             $deficiency['description'],
             DeficiencyAggregator::LABELS[$deficiency['tier']],
-            ($deficiency['escalated'] ?? false) ? 'Escalated by aggregation' : '',
+            implode('; ', array_filter([
+                ($deficiency['client_stated'] ?? false) ? 'Stated by the client, not tested here' : null,
+                ($deficiency['escalated'] ?? false) ? 'Escalated by aggregation' : null,
+            ])),
         ], $evaluation['deficiencies']);
 
         $fields = [
@@ -215,9 +280,15 @@ class FrcIcfrGenerator extends SubmissionGenerator
                 $evaluation['counts'][DeficiencyAggregator::MATERIAL_WEAKNESS], true, 'system'),
         ];
 
-        foreach ($evaluation['escalations'] as $index => $escalation) {
+        if ($outside !== null) {
+            $fields[] = $this->field('deficiencies_outside_scope', 'Open failures outside the scope (not counted)',
+                array_map(fn (array $d) => [$d['reference'], $d['control_ref'], $d['description'], $d['severity']], $outside),
+                false, 'system', 'On controls that are not on the matrix, or only under accounts judged not significant.');
+        }
+
+        foreach ($evaluation['escalations'] as $escalation) {
             $fields[] = $this->field(
-                'aggregation_review_'.$index,
+                $escalation['review_key'],
                 'Management review of aggregated deficiencies in '.$escalation['area'],
                 null,
                 true,
@@ -230,7 +301,8 @@ class FrcIcfrGenerator extends SubmissionGenerator
             'aggregation_threshold' => $aggregator->threshold(),
             'escalations' => $evaluation['escalations'],
             'row_templates' => [
-                'deficiency_rows' => ['Reference', 'Area', 'Deficiency', 'Classification', 'Note'],
+                'deficiency_rows' => ['Reference', $outside === null ? 'Area' : 'Account', 'Deficiency', 'Classification', 'Note'],
+                'deficiencies_outside_scope' => ['Reference', 'Control', 'Deficiency', 'Severity'],
             ],
         ]);
     }
@@ -265,15 +337,16 @@ class FrcIcfrGenerator extends SubmissionGenerator
      *
      * @return array<int, array<string, mixed>>
      */
-    private function deficiencies(DeficiencyAggregator $aggregator): array
+    private function deficiencies(DeficiencyAggregator $aggregator, bool $fromMatrix): array
     {
         $exceptions = ControlException::query()
             ->open()
             ->whereNotNull('control_id')
             ->with(['control:id,control_ref,title,is_key_control,process_id', 'control.process:id,name'])
             ->orderByDesc('date_raised')
-            ->limit(500)
-            ->get(['id', 'reference', 'title', 'severity', 'control_id']);
+            // On the matrix the scope decides what counts, not a row limit.
+            ->when(! $fromMatrix, fn ($q) => $q->limit(500))
+            ->get(['id', 'reference', 'title', 'severity', 'control_id', 'source_type', 'external_ref']);
 
         $deficiencies = [];
         $seenControls = [];
@@ -289,12 +362,19 @@ class FrcIcfrGenerator extends SubmissionGenerator
 
             $deficiencies[] = [
                 'reference' => $exception->reference,
+                'control_id' => $control->id,
                 'area' => $control->process?->name ?? 'Unassigned process',
                 'control_ref' => $control->control_ref,
                 'description' => $exception->title,
+                'client_stated' => $exception->source_type === 'RACM'
+                    && str_starts_with((string) $exception->external_ref, 'racm:stated:'),
                 'severity' => $exception->severity,
                 'tier' => $aggregator->classify($exception->severity, (bool) $control->is_key_control),
             ];
+        }
+
+        if ($fromMatrix) {
+            return [...$deficiencies, ...$this->silentFailures($aggregator, $seenControls)];
         }
 
         $failing = Control::query()
@@ -325,6 +405,147 @@ class FrcIcfrGenerator extends SubmissionGenerator
         return $deficiencies;
     }
 
+    /**
+     * Failing ratings with no exception behind them, read the way the
+     * matrix reads them: the later of test and assessment, design included.
+     *
+     * @param  array<int, bool>  $seenControls
+     */
+    private function silentFailures(DeficiencyAggregator $aggregator, array $seenControls): array
+    {
+        $failures = [];
+
+        $controls = Control::query()->where('is_template', false)->where('status', 'Active')
+            ->where(fn ($q) => $q->where('is_icfr', true)->orWhereHas('racmLines'))
+            ->whereNotIn('id', array_keys($seenControls))
+            ->with('effectivenessRatings')->get();
+
+        foreach ($controls as $control) {
+            $failed = collect(['design', 'operating'])
+                ->map(fn (string $d) => ($control->ownRating($d)['value'] ?? null) ? [$d, $control->ownRating($d)['value']] : null)
+                ->filter(fn (?array $r) => $r && in_array($r[1], RacmFailureService::FAILING, true));
+
+            if ($failed->isEmpty()) {
+                continue;
+            }
+
+            $severity = $failed->every(fn (array $r) => $r[1] === 'Partially Effective') ? 'Medium' : 'High';
+
+            $failures[] = [
+                'reference' => $control->control_ref,
+                'control_id' => $control->id,
+                'control_ref' => $control->control_ref,
+                'description' => $control->title.' — '.$failed->map(fn (array $r) => "{$r[0]} rated ".strtolower($r[1]))->implode(', '),
+                'severity' => $severity,
+                'tier' => $aggregator->classify($severity, (bool) $control->is_key_control),
+            ];
+        }
+
+        return $failures;
+    }
+
+    /**
+     * Group by account, and set aside what the matrix does not bring in.
+     *
+     * @param  array<int, array<int|string, string>>|null  $areas  IcfrScopeService::areas()
+     * @return array{0: array<int, array<string, mixed>>, 1: array<int, array<string, mixed>>}
+     */
+    private function within(array $deficiencies, ?array $areas): array
+    {
+        if ($areas === null) {
+            return [$deficiencies, []];
+        }
+
+        $counted = [];
+        $outside = [];
+
+        foreach ($deficiencies as $deficiency) {
+            $own = $areas[$deficiency['control_id']] ?? [];
+
+            if ($own === []) {
+                $outside[] = $deficiency;
+            } else {
+                $counted[] = [...$deficiency, 'areas' => array_values($own)];
+            }
+        }
+
+        return [$counted, $outside];
+    }
+
+    /**
+     * By account, a review belongs to that account whatever else fails
+     * later; a position in a list would hand it to another.
+     */
+    private function keyed(array $escalations, ?array $areas): array
+    {
+        $keys = collect($areas ?? [])->reduce(fn (array $all, array $own) => $all + array_flip($own), []);
+
+        return array_map(fn (array $escalation, int $index) => [
+            ...$escalation,
+            'review_key' => 'aggregation_review_'.($areas === null ? $index : $keys[$escalation['area']]),
+        ], $escalations, array_keys($escalations));
+    }
+
+    /**
+     * Only what a person typed is carried forward. A list the platform once
+     * filled in must not come back as an officer's answer.
+     */
+    private function typed(array $existing): array
+    {
+        $existing['sections'] = array_map(fn (array $section) => [
+            ...$section,
+            'fields' => array_values(array_filter($section['fields'] ?? [], fn (array $f) => ($f['source'] ?? 'input') !== 'system')),
+        ], $existing['sections'] ?? []);
+
+        return $existing;
+    }
+
+    /** @return array<int, array<string, mixed>> */
+    private function scopeErrors(?array $scope, array $outside): array
+    {
+        if ($scope === null) {
+            return [];
+        }
+
+        $errors = [];
+        $undecided = $scope['undecided'];
+
+        if ($undecided->isNotEmpty()) {
+            $errors[] = $this->error('significance_undecided', sprintf(
+                'Nobody has decided whether %d account(s) on the matrix are significant: %s.',
+                $undecided->count(), $undecided->pluck('name')->take(10)->implode(', ').($undecided->count() > 10 ? ' and others' : ''),
+            ));
+        } elseif ($scope['accounts']->isEmpty()) {
+            $errors[] = $this->error('no_significant_accounts', 'No account on the matrix is judged significant, so the report covers nothing.');
+        }
+
+        $bare = $scope['accounts']->where('key_controls_active', 0);
+
+        if ($bare->isNotEmpty()) {
+            $errors[] = $this->error('significant_account_without_key_control',
+                'No active key control answers for: '.$bare->pluck('name')->implode(', ').'.', false);
+        }
+
+        if ($scope['key_not_active']->isNotEmpty()) {
+            $errors[] = $this->error('key_controls_not_active', sprintf(
+                '%d in-scope key control(s) are not approved and are left out of the population.', $scope['key_not_active']->count(),
+            ), false);
+        }
+
+        if ($scope['rows_without_account'] > 0) {
+            $errors[] = $this->error('rows_without_account',
+                "{$scope['rows_without_account']} matrix row(s) name no account, so their controls are not in the population.", false);
+        }
+
+        if ($outside !== []) {
+            $errors[] = $this->error('deficiencies_outside_scope', sprintf(
+                '%d open failure(s) are on controls outside the scope and are listed but not counted.', count($outside),
+            ), false);
+        }
+
+        return $errors;
+    }
+
     /** @return array<int, array<string, mixed>> */
     private function conclusionErrors(array $sections, array $evaluation): array
     {
@@ -343,9 +564,9 @@ class FrcIcfrGenerator extends SubmissionGenerator
             );
         }
 
-        foreach ($evaluation['escalations'] as $index => $escalation) {
+        foreach ($evaluation['escalations'] as $escalation) {
             $review = collect($sections)->firstWhere('key', 'DEF')['fields'] ?? [];
-            $answered = collect($review)->firstWhere('key', 'aggregation_review_'.$index)['value'] ?? null;
+            $answered = collect($review)->firstWhere('key', $escalation['review_key'])['value'] ?? null;
 
             if ($answered === null || trim((string) $answered) === '') {
                 $errors[] = $this->error(

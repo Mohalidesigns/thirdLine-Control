@@ -150,6 +150,11 @@ class RolePermissionSeeder extends Seeder
             // Risk and control matrix (CR-05): importing the client's
             // workbook is a platform act, as above.
             'view racm', 'manage racm', 'import racm',
+            // Deciding which accounts are significant to the financial
+            // statements is management's judgement, signed for in the
+            // ICFR report, so it is neither the officer's nor the
+            // administrator's by default.
+            'scope icfr',
             // Investigations & consequence management (CR-04). Eleven, not
             // the ten the change request listed: 'view all investigations'
             // is oversight of ORDINARY cases only, and the confidential
@@ -214,6 +219,7 @@ class RolePermissionSeeder extends Seeder
             // platform keys must never put anyone inside a segregation-of-
             // duties chain (R2).
             'execute control-tasks', 'review control-tasks',
+            'scope icfr',
             // CR (Speak Up metadata): holding the platform keys never opens
             // a reporter's identity. The administrator keeps sight of the
             // access log — oversight is sight — but takes no part in the

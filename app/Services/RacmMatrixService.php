@@ -7,6 +7,8 @@ use App\Models\RacmLine;
 use App\Models\Risk;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\Rule;
 
 /** CR-05 phase 3: reading the matrix. The screen and the export share it. */
 class RacmMatrixService
@@ -22,9 +24,23 @@ class RacmMatrixService
         'incomplete' => 'Control incomplete',
         'no_entity' => 'No legal entity',
         'identical' => 'Identical control wording',
+        'rated_failing' => 'Rated failing here',
+        'stated_failing' => 'Failing, as the client states',
     ];
 
-    /** Filters are already validated: see RacmController::filters(). */
+    public function validated(array $filters): array
+    {
+        return Validator::make($filters, [
+            'search' => ['nullable', 'string', 'max:100'],
+            'account' => ['nullable', 'integer'],
+            'entity' => ['nullable', 'integer'],
+            'assertion' => ['nullable', Rule::in(array_keys(RacmLine::ASSERTIONS))],
+            'status' => ['nullable', Rule::in(Control::STATUSES)],
+            'gap' => ['nullable', Rule::in(array_keys(self::GAPS))],
+        ])->validate();
+    }
+
+    /** Filters are already validated: see validated(). */
     public function query(array $filters = []): Builder
     {
         $like = '%'.addcslashes((string) ($filters['search'] ?? ''), '%_\\').'%';
@@ -38,6 +54,7 @@ class RacmMatrixService
                 'control.legalEntities:id,legal_name',
                 'control.controlFrequency:id,label',
                 'control.owner:id,name',
+                'control.effectivenessRatings',
             ])
             ->when($filters['search'] ?? null, fn ($q) => $q->where(fn ($w) => $w
                 ->where('process_ref', 'like', $like)
@@ -77,8 +94,27 @@ class RacmMatrixService
                 ->orWhere(fn ($o) => $o->whereNull('owner_id')->where(fn ($x) => $x->whereNull('owner_role')->orWhere('owner_role', ''))))),
             'no_entity' => $query->whereHas('control', fn ($c) => $c->whereDoesntHave('legalEntities')),
             'identical' => $query->whereIn('control_id', $this->identicallyWorded()),
+            'rated_failing' => $query->whereIn('control_id', $this->ratedFailing()),
+            'stated_failing' => $query->whereIn('id', $this->statedFailing()),
             default => $query,
         };
+    }
+
+    /** The later of test and assessment decides, which SQL cannot say shortly. */
+    private function ratedFailing(): Collection
+    {
+        return Control::query()->whereHas('racmLines')->with('effectivenessRatings')->get()
+            ->filter(fn (Control $c) => collect(['design', 'operating'])->contains(
+                fn (string $d) => in_array($c->ownRating($d)['value'] ?? null, RacmFailureService::FAILING, true)))
+            ->pluck('id');
+    }
+
+    private function statedFailing(): Collection
+    {
+        $keys = app(RacmFailureService::class)->statedFailing((int) auth()->user()?->tenant_id);
+
+        return RacmLine::query()->whereNotNull('process_ref')->get(['id', 'process_ref'])
+            ->filter(fn (RacmLine $l) => $keys->contains(RacmWorkbookReader::key($l->process_ref)))->pluck('id');
     }
 
     /** Different controls on the matrix described in the same words. */

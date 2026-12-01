@@ -4,19 +4,25 @@ namespace App\Http\Controllers;
 
 use App\Http\Requests\RacmLineRequest;
 use App\Models\Control;
+use App\Models\ControlException;
 use App\Models\Entity;
 use App\Models\FinancialStatementItem;
 use App\Models\RacmLine;
 use App\Models\Risk;
+use App\Models\User;
+use App\Services\ExceptionService;
 use App\Services\RacmExportService;
+use App\Services\RacmFailureService;
 use App\Services\RacmMatrixService;
 use App\Services\RacmService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
@@ -27,6 +33,7 @@ class RacmController extends Controller
     public function __construct(
         private RacmMatrixService $matrix,
         private RacmService $racm,
+        private RacmFailureService $failures,
     ) {}
 
     public function index(Request $request): Response
@@ -34,10 +41,15 @@ class RacmController extends Controller
         Gate::authorize('racm.view');
 
         $filters = $this->filters($request);
+        $lines = $this->matrix->query($filters)->paginate(25)->withQueryString();
+        $failures = $this->failures->forLines($lines->getCollection());
+        $canRaise = Gate::allows('racm.raise');
 
         return Inertia::render('Racm/Index', [
-            'lines' => $this->matrix->query($filters)->paginate(25)->withQueryString()
-                ->through(fn (RacmLine $line) => $this->row($line)),
+            'lines' => $lines->through(fn (RacmLine $line) => [
+                ...$this->row($line),
+                'failures' => array_map(fn (array $f) => Arr::except($f, 'external_ref'), $failures[$line->id]),
+            ]),
             'filters' => $filters,
             'coverage' => $this->matrix->coverage(),
             'summary' => $this->matrix->summary(),
@@ -52,7 +64,10 @@ class RacmController extends Controller
                 'import' => Gate::allows('racm.import'),
                 'export' => $request->user()->can('export reports'),
                 'risks' => $request->user()->can('view risks'),
+                'raise' => $canRaise,
             ],
+            'severities' => ControlException::SEVERITIES,
+            'users' => $canRaise ? User::tenantPicker()->get(['id', 'name']) : [],
         ]);
     }
 
@@ -129,6 +144,52 @@ class RacmController extends Controller
         return back()->with('success', 'Row removed from the matrix. Its risk and control are unchanged.');
     }
 
+    /** A failure this row shows, looked at and raised. Never automatic. */
+    public function raise(Request $request, RacmLine $racmLine, ExceptionService $exceptions): RedirectResponse
+    {
+        Gate::authorize('racm.raise');
+
+        $data = $request->validate([
+            'failure' => ['required', Rule::in(['own-design', 'own-operating', 'stated-design', 'stated-operating'])],
+            'title' => ['required', 'string', 'max:200'],
+            'description' => ['required', 'string', 'max:5000'],
+            'severity' => ['required', Rule::in(ControlException::SEVERITIES)],
+            'owner_id' => ['nullable', 'tenant_user'],
+            'target_closure_date' => ['required', 'date', 'after_or_equal:today'],
+        ]);
+
+        $failure = $this->failures->find($racmLine, $data['failure'])
+            ?? throw ValidationException::withMessages(['failure' => 'The matrix no longer shows this failure.']);
+
+        $exception = $exceptions->raiseFromRacm($racmLine, $failure, [
+            ...$data, ...$this->origin($racmLine, $failure, $data),
+        ], $request->user());
+
+        return back()->with(
+            $exception->wasRecentlyCreated ? 'success' : 'warning',
+            $exception->wasRecentlyCreated ? "Exception {$exception->reference} raised." : "Already raised as {$exception->reference}.",
+        );
+    }
+
+    /** Where it came from is the platform's to say, whatever was typed. */
+    private function origin(RacmLine $line, array $failure, array $data): array
+    {
+        $stated = $failure['origin'] === 'stated';
+        $what = ($failure['dimension'] === 'design' ? 'design' : 'operating effectiveness')." \"{$failure['value']}\"";
+        $where = ($line->process_ref ? "matrix row {$line->process_ref}" : 'the matrix');
+
+        return [
+            'title' => ($stated ? 'Client-stated: ' : '').$data['title'],
+            'description' => $data['description']."\n\n".match ($failure['kind']) {
+                'stated' => "Stated by the client in its risk and control matrix ({$failure['import']}, {$where}): {$what}."
+                    .($failure['note'] ? " The workbook disagrees with itself: {$failure['note']}." : '')
+                    .' Not tested here, and not a rating of the control.',
+                'tested' => "Tested here: {$what} in an approved test rating ({$where}).",
+                default => "Assessed here: {$what} ({$where}).",
+            },
+        ];
+    }
+
     public function export(Request $request, RacmExportService $exporter): StreamedResponse
     {
         Gate::authorize('racm.view');
@@ -144,14 +205,7 @@ class RacmController extends Controller
 
     private function filters(Request $request): array
     {
-        return $request->validate([
-            'search' => ['nullable', 'string', 'max:100'],
-            'account' => ['nullable', 'integer'],
-            'entity' => ['nullable', 'integer'],
-            'assertion' => ['nullable', Rule::in(array_keys(RacmLine::ASSERTIONS))],
-            'status' => ['nullable', Rule::in(Control::STATUSES)],
-            'gap' => ['nullable', Rule::in(array_keys(RacmMatrixService::GAPS))],
-        ]);
+        return $this->matrix->validated($request->only(RacmMatrixService::FILTERS));
     }
 
     private function account(?string $name, int $tenantId): ?FinancialStatementItem

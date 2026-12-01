@@ -58,15 +58,25 @@ final class DeficiencyAggregator
     /**
      * Apply the aggregation rule across classified deficiencies.
      *
-     * @param  array<int, array<string, mixed>>  $deficiencies  each with 'area' and 'tier'
+     * A failed control that answers for several accounts weighs on each of
+     * them: such a deficiency names 'areas' instead of 'area'. It is still
+     * one deficiency in the counts.
+     *
+     * @param  array<int, array<string, mixed>>  $deficiencies  each with 'area' or 'areas', and 'tier'
      * @return array{deficiencies: array<int, array<string, mixed>>, escalations: array<int, array<string, mixed>>, counts: array<string, int>}
      */
     public function aggregate(array $deficiencies): array
     {
         $byArea = [];
+        // As classified: escalating one area must not hide a deficiency
+        // from the next area it belongs to.
+        $tiers = array_column($deficiencies, 'tier');
+        $deficiencies = array_values($deficiencies);
 
         foreach ($deficiencies as $index => $deficiency) {
-            $byArea[$deficiency['area'] ?? 'Unassigned'][] = $index;
+            foreach ($deficiency['areas'] ?? [$deficiency['area'] ?? 'Unassigned'] as $area) {
+                $byArea[$area][] = $index;
+            }
         }
 
         $escalations = [];
@@ -74,7 +84,7 @@ final class DeficiencyAggregator
         foreach ($byArea as $area => $indexes) {
             $significant = array_values(array_filter(
                 $indexes,
-                fn (int $index) => $deficiencies[$index]['tier'] === self::SIGNIFICANT_DEFICIENCY,
+                fn (int $index) => $tiers[$index] === self::SIGNIFICANT_DEFICIENCY,
             ));
 
             if (count($significant) < $this->escalationThreshold) {
@@ -84,11 +94,12 @@ final class DeficiencyAggregator
             foreach ($significant as $index) {
                 $deficiencies[$index]['tier'] = self::MATERIAL_WEAKNESS;
                 $deficiencies[$index]['escalated'] = true;
-                $deficiencies[$index]['escalation_reason'] = sprintf(
-                    '%d significant deficiencies in %s aggregate to a material weakness.',
+                $deficiencies[$index]['escalation_reason'] = trim(sprintf(
+                    '%s %d significant deficiencies in %s aggregate to a material weakness.',
+                    $deficiencies[$index]['escalation_reason'] ?? '',
                     count($significant),
                     $area,
-                );
+                ));
             }
 
             $escalations[] = [

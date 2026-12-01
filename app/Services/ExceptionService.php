@@ -9,11 +9,14 @@ use App\Models\MonitoringFinding;
 use App\Models\MonitoringRule;
 use App\Models\MonitoringRun;
 use App\Models\OrganisationUnit;
+use App\Models\RacmLine;
 use App\Models\SodViolation;
 use App\Models\TestInstance;
 use App\Models\User;
 use App\Notifications\ExceptionDecisionNotification;
 use App\Notifications\ExceptionRaisedNotification;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
@@ -255,6 +258,64 @@ class ExceptionService
         ]);
 
         $violation->update(['exception_id' => $exception->id]);
+
+        return $this->notifyRaised($exception);
+    }
+
+    /**
+     * CR-05: a failure on the risk and control matrix that a person has
+     * looked at and decided to raise. `external_ref` names the rating or
+     * the statement behind it, so one failure is raised once, whichever
+     * row it is seen on. Raising never rates anything.
+     *
+     * @param  array<string, mixed>  $failure  RacmFailureService
+     * @param  array{title: string, description: string, severity: string, target_closure_date: ?string, owner_id?: ?int}  $data
+     */
+    public function raiseFromRacm(RacmLine $line, array $failure, array $data, User $actor): ControlException
+    {
+        $find = fn () => ControlException::withoutGlobalScopes()
+            ->where('tenant_id', $line->tenant_id)
+            ->where('external_ref', $failure['external_ref'])
+            ->first();
+
+        if ($existing = $find()) {
+            return $existing;
+        }
+
+        $control = $line->control;
+        $ownerId = ($data['owner_id'] ?? null) ?: $this->resolveOwner(
+            [$control?->owner_id, $this->unitHeadId($control?->unit_id)], $actor->id,
+        );
+
+        try {
+            // Nested, so losing a race does not poison an outer transaction.
+            $exception = DB::transaction(fn () => ControlException::create([
+                'tenant_id' => $line->tenant_id,
+                'reference' => ControlException::nextReference('EXC'),
+                'source_type' => 'RACM',
+                'source_id' => $line->id,
+                'external_ref' => $failure['external_ref'],
+                'control_id' => $line->control_id,
+                'risk_id' => $line->risk_id,
+                'title' => $data['title'],
+                'description' => $data['description'],
+                'severity' => $data['severity'],
+                'owner_id' => $ownerId,
+                'unit_id' => $control?->unit_id,
+                'raised_by' => $actor->id,
+                'date_raised' => now()->toDateString(),
+                'target_closure_date' => $data['target_closure_date']
+                    ?? now()->addDays($this->defaultClosureDays($data['severity']))->toDateString(),
+                'status' => $ownerId ? 'Assigned' : 'Open',
+            ]));
+        } catch (UniqueConstraintViolationException $e) {
+            return $find() ?? throw $e;
+        }
+
+        $exception->auditAction('racm-exception-raised', null, [
+            'origin' => $failure['origin'], 'dimension' => $failure['dimension'], 'value' => $failure['value'],
+            'process' => $line->process_ref, 'source' => $failure['external_ref'],
+        ]);
 
         return $this->notifyRaised($exception);
     }

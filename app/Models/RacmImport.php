@@ -40,6 +40,12 @@ class RacmImport extends Model
         return $this->hasMany(RacmImportRow::class)->orderBy('sequence');
     }
 
+    /** Auditor tabs waiting for the commit that keeps them (phase 4). */
+    public function tabRows(): HasMany
+    {
+        return $this->hasMany(RacmImportTabRow::class)->orderBy('id');
+    }
+
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');

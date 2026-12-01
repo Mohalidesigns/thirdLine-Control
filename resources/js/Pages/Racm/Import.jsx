@@ -251,6 +251,25 @@ export default function Import({ imports = [], pending = null, entities = [], la
                                         .map((s) => `${s.name} (${s.rows}${s.hidden ? ', hidden' : ''})`)
                                         .join(' · ')}
                                 </p>
+                                {pending.auditor_tabs?.length > 0 && (
+                                    <p className="text-sm text-[var(--color-text-secondary)]">
+                                        {pending.status === 'Committed' ? 'Auditor tabs kept: ' : 'Auditor tabs a commit keeps as snapshots: '}
+                                        {pending.auditor_tabs.map((t, i) => (
+                                            <span key={t.sheet}>
+                                                {i > 0 && ' · '}
+                                                {t.id ? (
+                                                    <Link href={route('racm.snapshots.show', t.id)} className="text-[var(--color-primary)] hover:underline">
+                                                        {t.sheet}
+                                                    </Link>
+                                                ) : (
+                                                    t.sheet
+                                                )}{' '}
+                                                ({t.rows}
+                                                {t.held && `, already held as ${t.held}`})
+                                            </span>
+                                        ))}
+                                    </p>
+                                )}
                                 {pending.committed_at && (
                                     <p className="text-sm text-[var(--color-text-secondary)]">
                                         Committed {formatDateTime(pending.committed_at)}
