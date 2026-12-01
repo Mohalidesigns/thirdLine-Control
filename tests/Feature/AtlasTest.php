@@ -20,6 +20,7 @@ use Database\Seeders\AiPromptSeeder;
 use Database\Seeders\FeatureFlagSeeder;
 use Database\Seeders\RolePermissionSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
@@ -247,6 +248,30 @@ class AtlasTest extends TestCase
         $this->control('CTL-001', ['title' => 'Vault dual custody'])->deleteQuietly();
 
         $this->assertTrue(app(RetrievalService::class)->retrieve($this->officer, 'vault')->isEmpty());
+    }
+
+    public function test_a_title_as_long_as_its_column_is_indexed(): void
+    {
+        $this->control('CTL-001', ['title' => str_repeat('long ', 50)]);
+
+        $this->assertLessThanOrEqual(255, mb_strlen(AiKnowledgeChunk::withoutGlobalScopes()->sole()->title));
+    }
+
+    public function test_a_failed_index_run_says_which_record_and_never_what_it_holds(): void
+    {
+        $this->control('CTL-001', ['objective' => 'Confidential words']);
+        $this->control('CTL-002');
+        AiKnowledgeChunk::withoutGlobalScopes()->delete();
+        $calls = 0;
+        AiKnowledgeChunk::creating(function () use (&$calls) {
+            throw_if($calls++ === 0, new \RuntimeException('insert into ... Confidential words'));
+        });
+
+        $this->assertSame(1, Artisan::call('ai:reindex', ['--all' => true]));
+        $output = Artisan::output();
+        $this->assertStringContainsString('not indexed', $output);
+        $this->assertStringNotContainsString('Confidential', $output);
+        $this->assertSame(1, AiKnowledgeChunk::withoutGlobalScopes()->count());
     }
 
     public function test_the_starter_library_is_not_indexed(): void

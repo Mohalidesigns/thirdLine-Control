@@ -56,13 +56,15 @@ jobs:
           chown -R www-data:www-data storage bootstrap/cache
 
       # Atlas. Records written while the queue was down are indexed here, and
-      # the check says what (if anything) still stops it. Counts and settings
-      # only, as this log is public; a failed check never fails the deploy.
+      # the check says what (if anything) still stops it. This log is public:
+      # the index run's output is discarded because an error can quote the
+      # record being written, and only the check's fixed lines (ok/FAIL) are
+      # printed. A failed check never fails the deploy.
       - name: Index and check Atlas
         continue-on-error: true
         timeout-minutes: 10
         run: |
           cd /var/www/control
-          /usr/bin/php artisan ai:reindex --all
-          /usr/bin/php artisan ai:check --ping || true
+          /usr/bin/php artisan ai:reindex --all >/dev/null 2>&1 && echo "indexed" || echo "index incomplete: see the application log"
+          /usr/bin/php artisan ai:check --ping 2>/dev/null | grep -E '^ +(ok|FAIL) ' || true
           chown -R www-data:www-data storage bootstrap/cache

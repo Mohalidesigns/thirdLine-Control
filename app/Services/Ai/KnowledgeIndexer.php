@@ -281,7 +281,8 @@ class KnowledgeIndexer
         $reference = $this->referenceFor($record, $type);
         $title = (string) ($record->title ?? $record->name ?? '');
 
-        return trim(($reference ? $reference.' — ' : '').$title) ?: $type.' #'.$record->getKey();
+        // The column holds 255; a record's own title may already fill one.
+        return mb_strimwidth(trim(($reference ? $reference.' — ' : '').$title) ?: $type.' #'.$record->getKey(), 0, 250, '…', 'UTF-8');
     }
 
     private function referenceFor(Model $record, string $type): ?string

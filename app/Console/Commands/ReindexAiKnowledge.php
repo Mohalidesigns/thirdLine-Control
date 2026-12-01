@@ -6,6 +6,7 @@ use App\Models\AiKnowledgeChunk;
 use App\Services\Ai\KnowledgeIndexer;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Rebuild the RAG index.
@@ -40,6 +41,7 @@ class ReindexAiKnowledge extends Command
 
         $indexed = 0;
         $chunks = 0;
+        $failed = 0;
 
         foreach ($sources as $type => $class) {
             /** @var class-string<Model> $class */
@@ -59,10 +61,19 @@ class ReindexAiKnowledge extends Command
                 $query->whereIn((new $class)->getKeyName(), $staleIds);
             }
 
-            $query->chunkById(200, function ($records) use ($indexer, &$indexed, &$chunks) {
+            $query->chunkById(200, function ($records) use ($indexer, $type, &$indexed, &$chunks, &$failed) {
                 foreach ($records as $record) {
-                    $chunks += $indexer->index($record);
-                    $indexed++;
+                    try {
+                        $chunks += $indexer->index($record);
+                        $indexed++;
+                    } catch (\Throwable $e) {
+                        // A database error quotes the record it was writing,
+                        // and this command's output lands in deploy logs. The
+                        // detail goes to the application's own log only.
+                        Log::warning('AI indexing failed', ['type' => $type, 'id' => $record->getKey(), 'error' => $e->getMessage()]);
+                        $this->line("  {$type} #{$record->getKey()}: not indexed (see the application log)");
+                        $failed++;
+                    }
                 }
             });
 
@@ -71,6 +82,6 @@ class ReindexAiKnowledge extends Command
 
         $this->info("Indexed {$indexed} record(s) into {$chunks} chunk(s).");
 
-        return self::SUCCESS;
+        return $failed === 0 ? self::SUCCESS : self::FAILURE;
     }
 }

@@ -9,6 +9,7 @@ use App\Models\FeatureFlag;
 use App\Models\Tenant;
 use App\Services\Ai\OllamaClient;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Whether Atlas can answer on this installation, and what stops it. Prints
@@ -21,6 +22,18 @@ class CheckAi extends Command
     protected $description = 'Check that Atlas can answer: model server, model, prompt, switches and index';
 
     public function handle(OllamaClient $client): int
+    {
+        try {
+            return $this->check($client);
+        } catch (\Throwable $e) {
+            Log::warning('ai:check failed', ['error' => $e->getMessage()]);
+            $this->line('  FAIL  the check itself failed (see the application log)');
+
+            return self::FAILURE;
+        }
+    }
+
+    private function check(OllamaClient $client): int
     {
         $model = (string) config('services.ollama.default_model');
         $ok = true;
@@ -53,7 +66,7 @@ class CheckAi extends Command
                 $reply = $client->chat(['model' => $model, 'stream' => false, 'messages' => [['role' => 'user', 'content' => 'Reply with OK.']], 'options' => ['num_predict' => 5]]);
                 $line(true, "model replied in {$reply['latency_ms']} ms");
             } catch (\Throwable $e) {
-                $line(false, 'model did not reply: '.$client->scrub($e->getMessage()));
+                $line(false, 'model did not reply ('.class_basename($e).')');
             }
         }
 
