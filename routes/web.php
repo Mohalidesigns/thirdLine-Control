@@ -288,6 +288,7 @@ Route::middleware('auth')->group(function () {
 
         Route::middleware('permission:manage racm')->group(function () {
             Route::post('racm-snapshots', [RacmSnapshotController::class, 'store'])->name('racm.snapshots.store');
+            Route::post('racm-snapshots/{racmSnapshot}/notes', [RacmSnapshotController::class, 'note'])->name('racm.snapshots.note');
             Route::post('icfr-test-plan', [IcfrTestPlanController::class, 'store'])->name('icfr.test-plan.store');
             Route::get('racm/options', [RacmController::class, 'options'])->name('racm.options');
             Route::post('racm/lines', [RacmController::class, 'store'])->name('racm.lines.store');

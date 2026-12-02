@@ -36,7 +36,16 @@ export default function Snapshots({ snapshots = { data: [], links: [] } }) {
                             render: (row) => (row.source === 'workbook' ? `Workbook tab, ${row.import ?? 'import'}` : row.filtered ? 'Part of the matrix' : 'The matrix'),
                         },
                         { field: 'lines_count', label: 'Rows', width: '5rem' },
-                        { field: 'auditor', label: 'Auditor', render: (row) => row.auditor ?? 'Not recorded' },
+                        {
+                            field: 'auditor',
+                            label: 'Auditor',
+                            render: (row) => (
+                                <>
+                                    {row.auditor ?? 'Not recorded'}
+                                    {row.recorded_later && <span className="block text-xs text-gray-500">Recorded later</span>}
+                                </>
+                            ),
+                        },
                         { field: 'sent_on', label: 'Sent', render: (row) => (row.sent_on ? formatDate(row.sent_on) : 'Not recorded') },
                         { field: 'created_by', label: 'Kept by' },
                     ]}

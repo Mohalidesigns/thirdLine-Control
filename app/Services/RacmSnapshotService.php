@@ -6,6 +6,7 @@ use App\Models\RacmImport;
 use App\Models\RacmImportTabRow;
 use App\Models\RacmLine;
 use App\Models\RacmSnapshot;
+use App\Models\RacmSnapshotNote;
 use App\Models\Tenant;
 use App\Models\User;
 use App\Services\RacmWorkbookReader as Reader;
@@ -144,6 +145,30 @@ class RacmSnapshotService
 
             return $import;
         });
+    }
+
+    /**
+     * Who a kept snapshot went to, and when, said after the fact. Added
+     * beside it, never written into it.
+     */
+    public function annotate(RacmSnapshot $snapshot, ?string $auditor, ?string $sentOn, ?string $note, User $actor): RacmSnapshotNote
+    {
+        if ($auditor === null && $sentOn === null && $note === null) {
+            throw ValidationException::withMessages(['auditor' => 'Record the auditor, the date sent, or a note.']);
+        }
+
+        $added = RacmSnapshotNote::create([
+            'tenant_id' => $snapshot->tenant_id,
+            'racm_snapshot_id' => $snapshot->id,
+            'auditor' => $auditor,
+            'sent_on' => $sentOn,
+            'note' => $note,
+            'created_by' => $actor->id,
+        ]);
+
+        $snapshot->auditAction('racm-snapshot-noted', null, ['note_id' => $added->id, 'auditor' => $auditor, 'sent_on' => $sentOn]);
+
+        return $added;
     }
 
     public function dropTabs(RacmImport $import): void

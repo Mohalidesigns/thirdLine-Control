@@ -146,8 +146,10 @@ class RacmExportService
         $sheet->setCellValue('A3', 'Snapshot');
         $sheet->setCellValueExplicit('E3', $snapshot->reference.' — '.$snapshot->name, DataType::TYPE_STRING);
         $sheet->setCellValue('A4', 'Sent');
-        $sheet->setCellValueExplicit('E4', trim(($snapshot->sent_on?->toDateString() ?? 'date not recorded')
-            .($snapshot->auditor ? ' to '.$snapshot->auditor : '')), DataType::TYPE_STRING);
+        $sent = $snapshot->delivery();
+        $sheet->setCellValueExplicit('E4', trim(($sent['sent_on'] ?? 'date not recorded')
+            .($sent['auditor'] ? ' to '.$sent['auditor'] : '')
+            .($sent['recorded_later'] ? " (recorded {$sent['recorded_at']} by {$sent['recorded_by']}, after the snapshot was kept)" : '')), DataType::TYPE_STRING);
         $sheet->setCellValue('H6', 'Assertions');
         $sheet->mergeCells('H6:N6');
 

@@ -399,6 +399,45 @@ class RacmAssuranceTest extends TestCase
         $describe([], $again)->assertNotFound();
     }
 
+    public function test_a_kept_snapshot_gets_its_auditor_from_a_note_beside_it(): void
+    {
+        $this->import([$this->row('ZZ1')], ['Sent to auditor' => [$this->row('ZZ1')]]);
+        $snapshot = RacmSnapshot::sole();
+        $note = fn (array $with = []) => $this->post(route('racm.snapshots.note', $snapshot), ['auditor' => 'Audit LLP', 'sent_on' => '2026-10-01', ...$with]);
+
+        $this->actingAs($this->user('Executive Viewer'));
+        $note()->assertForbidden();
+        $this->actingAs($this->officer);
+        $note(['auditor' => '', 'sent_on' => ''])->assertSessionHasErrors('auditor');
+        $note(['sent_on' => now()->addDay()->toDateString()])->assertSessionHasErrors('sent_on');
+        $note()->assertSessionHasNoErrors();
+        $note(['auditor' => 'Corrected LLP', 'note' => 'Name corrected'])->assertSessionHasNoErrors();
+
+        $snapshot->refresh();
+        $this->assertSame([null, null], [$snapshot->auditor, $snapshot->sent_on]);
+        $this->assertSame(['Corrected LLP', '2026-10-01', true], array_slice(array_values($snapshot->delivery()), 0, 3));
+        $this->assertSame(2, AuditTrail::where('action', 'racm-snapshot-noted')->where('entity_id', $snapshot->id)->count());
+
+        $refused = 0;
+        foreach ([fn () => $snapshot->annotations()->first()->update(['auditor' => 'X']), fn () => $snapshot->annotations()->first()->delete()] as $attempt) {
+            try {
+                $attempt();
+            } catch (\LogicException) {
+                $refused++;
+            }
+        }
+        $this->assertSame(2, $refused);
+
+        $this->get(route('racm.snapshots.index'))->assertInertia(fn ($page) => $page
+            ->where('snapshots.data.0.auditor', 'Corrected LLP')->where('snapshots.data.0.recorded_later', true));
+        $this->get(route('racm.snapshots.show', $snapshot))->assertInertia(fn ($page) => $page->count('annotations', 2));
+        $sheet = app(RacmExportService::class)->buildSnapshot($snapshot->fresh(), $this->tenant)->getActiveSheet();
+        $this->assertStringContainsString('to Corrected LLP (recorded', $sheet->getCell('E4')->getValue());
+
+        $this->actingAs($this->user('Control Officer', Tenant::create(['name' => 'Other Bank', 'status' => 'active'])));
+        $note()->assertNotFound();
+    }
+
     public function test_a_discarded_import_keeps_no_tab_and_comments_are_never_kept(): void
     {
         $path = $this->workbook([$this->row('ZZ1')], ['Sent to auditor' => [$this->row('ZZ1')]]);

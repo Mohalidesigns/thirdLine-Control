@@ -41,6 +41,31 @@ class RacmSnapshot extends Model
         return $this->hasMany(RacmSnapshotLine::class)->orderBy('sequence');
     }
 
+    /** Added later, newest first. The snapshot's own columns never change. */
+    public function annotations(): HasMany
+    {
+        return $this->hasMany(RacmSnapshotNote::class)->orderByDesc('id');
+    }
+
+    /**
+     * Who it went to and when: as kept, or else as the newest note says.
+     *
+     * @return array{auditor: ?string, sent_on: ?string, recorded_later: bool, recorded_by: ?string, recorded_at: ?string}
+     */
+    public function delivery(): array
+    {
+        $note = $this->annotations->first(fn (RacmSnapshotNote $n) => $n->auditor !== null || $n->sent_on !== null);
+        $later = $note !== null && ($this->auditor === null || $this->sent_on === null);
+
+        return [
+            'auditor' => $this->auditor ?? $note?->auditor,
+            'sent_on' => ($this->sent_on ?? $note?->sent_on)?->toDateString(),
+            'recorded_later' => $later,
+            'recorded_by' => $later ? $note->creator?->name : null,
+            'recorded_at' => $later ? $note->created_at?->toDateString() : null,
+        ];
+    }
+
     public function import(): BelongsTo
     {
         return $this->belongsTo(RacmImport::class, 'racm_import_id');

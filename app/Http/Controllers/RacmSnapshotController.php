@@ -23,7 +23,7 @@ class RacmSnapshotController extends Controller
         Gate::authorize('racm.view');
 
         return Inertia::render('Racm/Snapshots', [
-            'snapshots' => RacmSnapshot::query()->with('creator:id,name', 'import:id,reference')->latest('id')->paginate(25)
+            'snapshots' => RacmSnapshot::query()->with('creator:id,name', 'import:id,reference', 'annotations.creator:id,name')->latest('id')->paginate(25)
                 ->through(fn (RacmSnapshot $s) => $this->summarise($s)),
         ]);
     }
@@ -65,8 +65,27 @@ class RacmSnapshotController extends Controller
                 $other !== null => ['label' => "{$other->reference} {$other->name}", ...$comparer->between($racmSnapshot, $other)],
                 default => null,
             },
-            'can' => ['export' => $request->user()->can('export reports')],
+            'annotations' => $racmSnapshot->annotations()->with('creator:id,name')->get()->map(fn ($n) => [
+                'id' => $n->id, 'auditor' => $n->auditor, 'sent_on' => $n->sent_on?->toDateString(), 'note' => $n->note,
+                'by' => $n->creator?->name, 'at' => $n->created_at?->toDateTimeString(),
+            ]),
+            'can' => ['export' => $request->user()->can('export reports'), 'note' => Gate::allows('racm.manage')],
         ]);
+    }
+
+    public function note(Request $request, RacmSnapshot $racmSnapshot, RacmSnapshotService $service): RedirectResponse
+    {
+        Gate::authorize('racm.manage');
+
+        $data = $request->validate([
+            'auditor' => ['nullable', 'string', 'max:255'],
+            'sent_on' => ['nullable', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'note' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $service->annotate($racmSnapshot, $data['auditor'] ?? null, $data['sent_on'] ?? null, $data['note'] ?? null, $request->user());
+
+        return back()->with('success', "Note added to {$racmSnapshot->reference}.");
     }
 
     public function export(Request $request, RacmSnapshot $racmSnapshot, RacmExportService $exporter): StreamedResponse
@@ -80,10 +99,12 @@ class RacmSnapshotController extends Controller
 
     private function summarise(RacmSnapshot $snapshot): array
     {
+        $snapshot->loadMissing('annotations.creator:id,name');
+
         return [
-            ...$snapshot->only(['id', 'reference', 'name', 'source', 'sheet', 'auditor', 'notes', 'lines_count']),
+            ...$snapshot->only(['id', 'reference', 'name', 'source', 'sheet', 'notes', 'lines_count']),
+            ...$snapshot->delivery(),
             'filtered' => ! empty($snapshot->filters),
-            'sent_on' => $snapshot->sent_on?->toDateString(),
             'import' => $snapshot->import?->reference,
             'created_by' => $snapshot->creator?->name,
             'created_at' => $snapshot->created_at?->toDateTimeString(),

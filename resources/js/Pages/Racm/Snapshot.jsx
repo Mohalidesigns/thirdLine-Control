@@ -1,10 +1,17 @@
+import InputError from '@/Components/InputError';
 import InputLabel from '@/Components/InputLabel';
+import Modal from '@/Components/Modal';
 import PageHeader from '@/Components/PageHeader';
 import Pagination from '@/Components/Pagination';
+import PrimaryButton from '@/Components/PrimaryButton';
+import SecondaryButton from '@/Components/SecondaryButton';
 import SelectInput from '@/Components/SelectInput';
+import TextArea from '@/Components/TextArea';
+import TextInput from '@/Components/TextInput';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
 import { formatDate, formatDateTime } from '@/utils';
-import { Head, router } from '@inertiajs/react';
+import { Head, router, useForm } from '@inertiajs/react';
+import { useState } from 'react';
 import { Download } from 'lucide-react';
 
 function Rows({ title, rows }) {
@@ -79,7 +86,9 @@ function Comparison({ from, result }) {
 }
 
 /** CR-05 phase 4: one frozen batch, and what has changed since. */
-export default function Snapshot({ snapshot, lines, others = [], with: compared = null, comparison = null, can = {} }) {
+export default function Snapshot({ snapshot, lines, others = [], with: compared = null, comparison = null, annotations = [], can = {} }) {
+    const [noting, setNoting] = useState(false);
+
     const compare = (value) =>
         router.get(route('racm.snapshots.show', snapshot.id), value ? { with: value } : {}, { preserveScroll: true, preserveState: true });
 
@@ -94,7 +103,8 @@ export default function Snapshot({ snapshot, lines, others = [], with: compared 
                     `${snapshot.lines_count} row(s)`,
                     snapshot.auditor ? `sent to ${snapshot.auditor}` : 'auditor not recorded',
                     snapshot.sent_on ? formatDate(snapshot.sent_on) : 'date not recorded',
-                ].join(' · ')}
+                    snapshot.recorded_later && 'recorded later',
+                ].filter(Boolean).join(' · ')}
                 breadcrumbs={[{ label: 'Auditor snapshots', href: route('racm.snapshots.index') }, { label: snapshot.reference }]}
                 actions={
                     can.export && (
@@ -115,6 +125,32 @@ export default function Snapshot({ snapshot, lines, others = [], with: compared 
                         {snapshot.source === 'workbook' && ' · ratings are as the client stated them, not tested here'}
                     </p>
                     {snapshot.notes && <p className="mt-2 whitespace-pre-line text-sm">{snapshot.notes}</p>}
+
+                    <div className="mt-4">
+                        <div className="flex items-center gap-3">
+                            <h3 className="text-sm font-semibold">Recorded after it was kept</h3>
+                            {can.note && (
+                                <button type="button" className="text-sm text-[var(--color-primary)] hover:underline" onClick={() => setNoting(true)}>
+                                    Add a note
+                                </button>
+                            )}
+                        </div>
+                        {annotations.length === 0 ? (
+                            <p className="text-sm text-gray-500">Nothing. The snapshot itself is never changed; a note sits beside it.</p>
+                        ) : (
+                            <ul className="mt-1 space-y-1 text-sm">
+                                {annotations.map((n, i) => (
+                                    <li key={n.id} className={i > 0 ? 'text-gray-500' : ''}>
+                                        {[n.auditor && `Auditor: ${n.auditor}`, n.sent_on && `sent ${formatDate(n.sent_on)}`, n.note].filter(Boolean).join(' · ')}
+                                        <span className="ms-2 text-xs text-gray-500">
+                                            {n.by ?? 'Former user'}, {formatDateTime(n.at)}
+                                            {i > 0 && ', superseded'}
+                                        </span>
+                                    </li>
+                                ))}
+                            </ul>
+                        )}
+                    </div>
 
                     <div className="mt-4 max-w-md">
                         <InputLabel htmlFor="compare" value="Compare with" />
@@ -164,6 +200,50 @@ export default function Snapshot({ snapshot, lines, others = [], with: compared 
                 </div>
                 <Pagination paginator={lines} />
             </div>
+            {noting && <NoteForm snapshot={snapshot} onClose={() => setNoting(false)} />}
         </AuthenticatedLayout>
+    );
+}
+
+function NoteForm({ snapshot, onClose }) {
+    const today = new Date().toISOString().slice(0, 10);
+    const form = useForm({ auditor: snapshot.auditor ?? '', sent_on: snapshot.sent_on ?? '', note: '' });
+    const { data, setData, errors, processing } = form;
+
+    return (
+        <Modal show maxWidth="lg" title={`Note on ${snapshot.reference}`} onClose={onClose}>
+            <form
+                className="space-y-4"
+                onSubmit={(e) => {
+                    e.preventDefault();
+                    form.post(route('racm.snapshots.note', snapshot.id), { preserveScroll: true, onSuccess: onClose });
+                }}
+            >
+                <p className="text-sm text-[var(--color-text-secondary)]">
+                    Kept with your name and today&rsquo;s date. It cannot be changed or removed; a later note supersedes it.
+                </p>
+                <div>
+                    <InputLabel htmlFor="note-auditor" value="Auditor" />
+                    <TextInput id="note-auditor" value={data.auditor} onChange={(e) => setData('auditor', e.target.value)} />
+                    <InputError message={errors.auditor} className="mt-1" />
+                </div>
+                <div>
+                    <InputLabel htmlFor="note-sent" value="Date sent" />
+                    <TextInput id="note-sent" type="date" max={today} value={data.sent_on} onChange={(e) => setData('sent_on', e.target.value)} />
+                    <InputError message={errors.sent_on} className="mt-1" />
+                </div>
+                <div>
+                    <InputLabel htmlFor="note-text" value="Note" />
+                    <TextArea id="note-text" value={data.note} onChange={(e) => setData('note', e.target.value)} />
+                    <InputError message={errors.note} className="mt-1" />
+                </div>
+                <div className="flex justify-end gap-2">
+                    <SecondaryButton type="button" onClick={onClose}>
+                        Cancel
+                    </SecondaryButton>
+                    <PrimaryButton disabled={processing}>Add note</PrimaryButton>
+                </div>
+            </form>
+        </Modal>
     );
 }
