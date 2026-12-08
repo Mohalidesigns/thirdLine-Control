@@ -32,6 +32,8 @@ class EscalationService
         EscalationMatrix::withoutGlobalScopes()
             ->where('is_active', true)
             ->orderBy('tier_no')
+            ->orderBy('days_threshold')
+            ->orderBy('id')
             ->get()
             ->groupBy('tenant_id')
             ->each(function ($rules, $tenantId) use (&$fired) {
@@ -103,7 +105,9 @@ class EscalationService
             }
 
             $recipient = $this->resolveRecipient($rule, $exception);
-            $this->fire($rule, $recipient, exception: $exception);
+            if (! $this->fire($rule, $recipient, exception: $exception)) {
+                return;
+            }
             $count++;
         });
 
@@ -140,7 +144,9 @@ class EscalationService
             }
 
             $recipient = $this->resolveDepartmentalRecipient($rule, $escalation);
-            $this->fire($rule, $recipient, exception: $escalation->exception, departmentalEscalation: $escalation);
+            if (! $this->fire($rule, $recipient, exception: $escalation->exception, departmentalEscalation: $escalation)) {
+                return;
+            }
             $escalation->updateQuietly(['matrix_escalated_at' => $escalation->matrix_escalated_at ?? now()]);
             $count++;
         });
@@ -195,7 +201,9 @@ class EscalationService
                     ? User::find($rule->recipient_user_id)
                     : ($instance->tester ?? $instance->control?->owner);
 
-                $this->fire($rule, $recipient, testInstance: $instance);
+                if (! $this->fire($rule, $recipient, testInstance: $instance)) {
+                    return;
+                }
                 $count++;
             });
 
@@ -253,7 +261,9 @@ class EscalationService
                             ->first(),
                 };
 
-                $this->fire($rule, $recipient, campaign: $campaign, subject: $subject);
+                if (! $this->fire($rule, $recipient, campaign: $campaign, subject: $subject)) {
+                    continue;
+                }
                 $count++;
             }
         }
@@ -278,7 +288,9 @@ class EscalationService
                 continue;
             }
 
-            $this->fire($rule, $this->roleRecipient($rule, $risk->owner), risk: $risk, appetite: $appetite);
+            if (! $this->fire($rule, $this->roleRecipient($rule, $risk->owner), risk: $risk, appetite: $appetite)) {
+                continue;
+            }
             $count++;
         }
 
@@ -303,6 +315,9 @@ class EscalationService
             }
 
             $event = $this->fire($rule, $this->roleRecipient($rule, $metric?->owner), metric: $metric, breach: $breach);
+            if (! $event) {
+                continue;
+            }
             $breach->update(['escalation_event_id' => $event?->id]);
             $count++;
         }
@@ -327,7 +342,9 @@ class EscalationService
                     return;
                 }
 
-                $this->fire($rule, $this->roleRecipient($rule, $risk->owner), risk: $risk);
+                if (! $this->fire($rule, $this->roleRecipient($rule, $risk->owner), risk: $risk)) {
+                    return;
+                }
                 $count++;
             });
 
@@ -348,7 +365,9 @@ class EscalationService
                     return;
                 }
 
-                $this->fire($rule, $this->roleRecipient($rule, $breach->metric?->owner), metric: $breach->metric, breach: $breach);
+                if (! $this->fire($rule, $this->roleRecipient($rule, $breach->metric?->owner), metric: $breach->metric, breach: $breach)) {
+                    return;
+                }
                 $count++;
             });
 
@@ -377,7 +396,9 @@ class EscalationService
                     return;
                 }
 
-                $this->fire($rule, $this->roleRecipient($rule, $treatment->owner), treatment: $treatment);
+                if (! $this->fire($rule, $this->roleRecipient($rule, $treatment->owner), treatment: $treatment)) {
+                    return;
+                }
                 $treatment->updateQuietly(['last_alert_at' => now(), 'status' => 'Overdue']);
                 $count++;
             });
@@ -402,6 +423,27 @@ class EscalationService
         return EscalationEvent::withoutGlobalScopes()
             ->where('matrix_id', $rule->id)
             ->where($subject)
+            ->exists();
+    }
+
+    /**
+     * One escalation per subject, trigger and tier. Several active rows can
+     * share a tier — the seeded matrix has one tier-1 `test_overdue` row per
+     * severity, and a test, attestation or KRI breach has no severity to pick
+     * between them — so the per-row dedupe alone let every matching row fire
+     * the same tier in one run. The first row to reach the subject wins;
+     * run() orders rows so that is the one with the earliest threshold.
+     */
+    private function tierAlreadyFired(EscalationMatrix $rule, array $subject): bool
+    {
+        return EscalationEvent::withoutGlobalScopes()
+            ->where('tenant_id', $rule->tenant_id)
+            ->where('tier_no', $rule->tier_no)
+            ->where($subject)
+            ->whereIn('matrix_id', EscalationMatrix::withoutGlobalScopes()
+                ->select('id')
+                ->where('tenant_id', $rule->tenant_id)
+                ->where('trigger_condition', $rule->trigger_condition))
             ->exists();
     }
 
@@ -478,6 +520,22 @@ class EscalationService
             $treatment !== null => "{$treatment->reference} overdue treatment — {$treatment->title}",
             default => "{$campaign->reference} attestation outstanding — {$subject?->name}",
         };
+
+        $subjectKeys = array_filter([
+            'exception_id' => $departmentalEscalation ? null : $exception?->id,
+            'test_instance_id' => $testInstance?->id,
+            'campaign_id' => $campaign?->id,
+            'subject_user_id' => $subject?->id,
+            'risk_id' => $risk?->id,
+            'metric_id' => $metric?->id,
+            'treatment_id' => $treatment?->id,
+            'exception_escalation_id' => $departmentalEscalation?->id,
+            'escalation_round_no' => $departmentalEscalation?->round_no,
+        ], fn ($value) => $value !== null);
+
+        if ($this->tierAlreadyFired($rule, $subjectKeys)) {
+            return null;
+        }
 
         $event = EscalationEvent::create([
             'tenant_id' => $rule->tenant_id,
