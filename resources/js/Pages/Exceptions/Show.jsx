@@ -4,6 +4,7 @@ import InputError from '@/Components/InputError';
 import InputLabel from '@/Components/InputLabel';
 import Modal from '@/Components/Modal';
 import AiAssistButton from '@/Components/AiAssistButton';
+import DeficiencyClassification from '@/Components/DeficiencyClassification';
 import PageHeader from '@/Components/PageHeader';
 import RaiseInvestigationButton from '@/Components/RaiseInvestigationButton';
 import PrimaryButton from '@/Components/PrimaryButton';
@@ -41,7 +42,7 @@ function ActionModal({ show, onClose, title, description, children }) {
     );
 }
 
-export default function Show({ exception, evidence = [], users = [], units = [], processes = [], can = {} }) {
+export default function Show({ exception, evidence = [], users = [], units = [], processes = [], classifications = [], can = {} }) {
     const [modal, setModal] = useState(null);
     const close = () => setModal(null);
 
@@ -353,6 +354,11 @@ export default function Show({ exception, evidence = [], users = [], units = [],
                                     </Link>
                                 </p>
                             )}
+                            <p><span className="text-gray-500">Severity:</span> {exception.severity}</p>
+                            <div>
+                                <span className="text-gray-500">Deficiency classification:</span>{' '}
+                                <DeficiencyClassification exception={exception} options={classifications} canEdit={!!can.update} />
+                            </div>
                             <p><span className="text-gray-500">Owner:</span> {exception.owner?.name ?? 'Unassigned'}</p>
                             <p><span className="text-gray-500">Responsible:</span> {exception.responsible_party?.name ?? '—'}</p>
                             <p><span className="text-gray-500">Unit:</span> {exception.unit?.name ?? '—'}</p>

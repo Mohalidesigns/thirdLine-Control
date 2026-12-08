@@ -575,6 +575,7 @@ Route::middleware('auth')->group(function () {
     Route::resource('exceptions', ExceptionController::class)
         ->only(['index', 'create', 'store', 'show'])
         ->parameters(['exceptions' => 'exception']);
+    Route::patch('exceptions/{exception}/classification', [ExceptionController::class, 'classify'])->name('exceptions.classify');
     Route::post('exceptions/{exception}/assign', [ExceptionController::class, 'assign'])->name('exceptions.assign');
     Route::post('exceptions/{exception}/in-progress', [ExceptionController::class, 'markInProgress'])->name('exceptions.in-progress');
     Route::post('exceptions/{exception}/remediated', [ExceptionController::class, 'markRemediated'])->name('exceptions.remediated');

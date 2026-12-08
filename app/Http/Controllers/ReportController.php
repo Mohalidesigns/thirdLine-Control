@@ -106,24 +106,26 @@ class ReportController extends Controller
 
     public function exceptionsXlsx(Request $request): StreamedResponse
     {
-        $this->audited($request, 'exceptions.xlsx', $request->only(['status', 'severity']));
+        $this->audited($request, 'exceptions.xlsx', $request->only(['status', 'severity', 'deficiency_classification']));
 
         $rows = ControlException::query()
             ->with(['control:id,control_ref', 'owner:id,name', 'unit:id,name'])
             ->when($request->status, fn ($q, $s) => $s === 'open' ? $q->open() : $q->where('status', $s))
             ->when($request->severity, fn ($q, $s) => $q->where('severity', $s))
+            ->when($request->deficiency_classification, fn ($q, $c) => $q->where('deficiency_classification', $c))
             ->orderByDesc('date_raised')
             ->limit(5000)
             ->get()
             ->map(fn ($e) => [
                 $e->reference, $e->title, $e->control?->control_ref, $e->source_type,
-                $e->severity, $e->status, $e->owner?->name, $e->unit?->name,
+                $e->severity, ControlException::DEFICIENCY_CLASSIFICATIONS[$e->deficiency_classification] ?? '',
+                $e->status, $e->owner?->name, $e->unit?->name,
                 $e->date_raised?->format('Y-m-d'), $e->target_closure_date?->format('Y-m-d'),
                 $e->age_days, $e->is_overdue ? 'Yes' : 'No',
             ]);
 
         return $this->excelExportService->stream('exceptions.xlsx', [
-            'Reference', 'Title', 'Control', 'Source', 'Severity', 'Status',
+            'Reference', 'Title', 'Control', 'Source', 'Severity', 'Deficiency classification', 'Status',
             'Owner', 'Unit', 'Raised', 'Target closure', 'Age (days)', 'Overdue',
         ], $rows);
     }
