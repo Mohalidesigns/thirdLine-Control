@@ -42,7 +42,7 @@ function ActionModal({ show, onClose, title, description, children }) {
     );
 }
 
-export default function Show({ exception, evidence = [], users = [], units = [], processes = [], classifications = [], can = {} }) {
+export default function Show({ exception, evidence = [], users = [], units = [], processes = [], classifications = [], can = {}, retestGate = {} }) {
     const [modal, setModal] = useState(null);
     const close = () => setModal(null);
 
@@ -70,7 +70,11 @@ export default function Show({ exception, evidence = [], users = [], units = [],
     const commentForm = useForm({ note: '' });
     const assignForm = useForm({ user_id: '' });
     const remediateForm = useForm({ note: '' });
-    const closeForm = useForm({ verification_method: '', closure_notes: '', closure_notes_rich: null });
+    const closeForm = useForm({ verification_method: '', closure_notes: '', closure_notes_rich: null, retest_override_reason: '' });
+    const retestForm = useForm({ tester_id: '', due_date: '' });
+    // IC-DM-05: closure waits on a passing retest unless an approver overrides.
+    const closeBlocked = Boolean(retestGate.blockReason);
+    const retests = exception.retests ?? [];
     const failForm = useForm({ reason: '' });
     const extensionForm = useForm({ new_date: '', reason: '' });
     const decideForm = useForm({ approved: true, new_date: '', reason: '' });
@@ -119,9 +123,18 @@ export default function Show({ exception, evidence = [], users = [], units = [],
                         {can.remediate && ['Assigned', 'In Progress'].includes(exception.status) && (
                             <PrimaryButton onClick={() => setModal('remediate')}>Mark remediated</PrimaryButton>
                         )}
+                        {can.requestRetest && (
+                            <SecondaryButton onClick={() => setModal('retest')}>Request retest</SecondaryButton>
+                        )}
                         {can.close && (
                             <>
-                                <PrimaryButton onClick={() => setModal('close')}>Verify &amp; close</PrimaryButton>
+                                <PrimaryButton
+                                    onClick={() => setModal('close')}
+                                    disabled={closeBlocked && !can.overrideRetest}
+                                    title={closeBlocked ? retestGate.blockReason : undefined}
+                                >
+                                    Verify &amp; close
+                                </PrimaryButton>
                                 <SecondaryButton onClick={() => setModal('fail')}>Fail verification</SecondaryButton>
                             </>
                         )}
@@ -161,6 +174,33 @@ export default function Show({ exception, evidence = [], users = [], units = [],
 
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
                 <div className="space-y-6 lg:col-span-2">
+                    {retestGate.required && (retests.length > 0 || exception.status === 'Remediated') && (
+                        <div className="card">
+                            <div className="card-header"><h3 className="text-sm font-semibold">Retest</h3></div>
+                            <div className="card-body space-y-3 text-sm">
+                                {closeBlocked && (
+                                    <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">{retestGate.blockReason}</p>
+                                )}
+                                {retests.length === 0 ? (
+                                    <p className="text-[var(--color-text-secondary)]">No retest has been requested yet.</p>
+                                ) : (
+                                    <ul className="divide-y divide-[var(--color-border)]">
+                                        {retests.map((r, i) => (
+                                            <li key={r.id} className="flex items-center justify-between py-2">
+                                                <span>
+                                                    <Link href={route('test-instances.show', r.id)} className="font-mono text-[var(--color-primary)] hover:underline">{r.reference}</Link>
+                                                    {' '}· {r.tester?.name ?? 'Unassigned'} · due {formatDate(r.due_date)}
+                                                    {i === 0 && retestGate.latestPassed === true && <span className="ml-2 text-green-700">Passed</span>}
+                                                    {i === 0 && retestGate.latestPassed === false && ['Reviewed', 'Closed'].includes(r.status) && <span className="ml-2 text-red-700">Did not pass</span>}
+                                                </span>
+                                                <StatusBadge status={r.status} />
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </div>
+                        </div>
+                    )}
                     <div className="card">
                         <div className="card-header"><h3 className="text-sm font-semibold">Details</h3></div>
                         <div className="card-body space-y-4 text-sm">
@@ -397,6 +437,33 @@ export default function Show({ exception, evidence = [], users = [], units = [],
             </div>
 
             {/* ── Action modals ─────────────────────────────────────── */}
+            <ActionModal
+                show={modal === 'retest'}
+                onClose={close}
+                title="Request retest"
+                description="Raise a retest of the control for this exception. The exception can only be verified and closed once the retest is reviewed and passes."
+            >
+                <form onSubmit={submitTo(retestForm, 'exceptions.request-retest')} className="space-y-4">
+                    <div>
+                        <InputLabel value="Tester" required />
+                        <SelectInput value={retestForm.data.tester_id} onChange={(e) => retestForm.setData('tester_id', e.target.value)}>
+                            <option value="">— Select tester —</option>
+                            {users.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+                        </SelectInput>
+                        <InputError message={retestForm.errors.tester_id || retestForm.errors.retest} className="mt-1" />
+                    </div>
+                    <div>
+                        <InputLabel value="Due date" />
+                        <TextInput type="date" value={retestForm.data.due_date} onChange={(e) => retestForm.setData('due_date', e.target.value)} />
+                        <InputError message={retestForm.errors.due_date} className="mt-1" />
+                    </div>
+                    <div className="flex justify-end gap-2">
+                        <SecondaryButton onClick={close}>Cancel</SecondaryButton>
+                        <PrimaryButton disabled={!retestForm.data.tester_id || retestForm.processing}>Request retest</PrimaryButton>
+                    </div>
+                </form>
+            </ActionModal>
+
             <ActionModal show={modal === 'assign'} onClose={close} title="Assign responsibility">
                 <form onSubmit={submitTo(assignForm, 'exceptions.assign')} className="space-y-4">
                     <SelectInput value={assignForm.data.user_id} onChange={(e) => assignForm.setData('user_id', e.target.value)}>
@@ -450,9 +517,25 @@ export default function Show({ exception, evidence = [], users = [], units = [],
                             minHeight={100}
                         />
                     </div>
+                    {closeBlocked && can.overrideRetest && (
+                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+                            <p className="text-sm text-amber-900">{retestGate.blockReason}</p>
+                            <InputLabel className="mt-2" value="Override reason (recorded in the audit trail)" required />
+                            <TextArea
+                                value={closeForm.data.retest_override_reason}
+                                onChange={(e) => closeForm.setData('retest_override_reason', e.target.value)}
+                                rows={3}
+                            />
+                        </div>
+                    )}
+                    <InputError message={closeForm.errors.closure || closeForm.errors.retest_override_reason} />
                     <div className="flex justify-end gap-2">
                         <SecondaryButton onClick={close}>Cancel</SecondaryButton>
-                        <PrimaryButton disabled={!closeForm.data.verification_method.trim()}>Verify &amp; close</PrimaryButton>
+                        <PrimaryButton
+                            disabled={!closeForm.data.verification_method.trim() || (closeBlocked && !closeForm.data.retest_override_reason.trim())}
+                        >
+                            {closeBlocked ? 'Override & close' : <>Verify &amp; close</>}
+                        </PrimaryButton>
                     </div>
                 </form>
             </ActionModal>

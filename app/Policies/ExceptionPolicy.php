@@ -80,6 +80,14 @@ class ExceptionPolicy
         return $exception->owner_id !== $user->id;
     }
 
+    /** IC-DM-05: the control function raises the retest that validates closure. */
+    public function requestRetest(User $user, ControlException $exception): bool
+    {
+        return $exception->status === 'Remediated'
+            && $exception->control_id !== null
+            && $user->hasAnyRole(['Control Officer', 'Control Function Head']);
+    }
+
     public function requestExtension(User $user, ControlException $exception): bool
     {
         return $exception->isOpen()

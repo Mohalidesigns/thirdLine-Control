@@ -112,7 +112,13 @@ class ExceptionController extends Controller
             // CR-01: the departmental escalation loop.
             'escalations.unit:id,name', 'escalations.process:id,name',
             'escalations.respondent:id,name', 'escalations.issuer:id,name',
+            // IC-DM-05: the retests that validate closure.
+            'retests' => fn ($q) => $q->withoutGlobalScopes()->latest('id')
+                ->select('id', 'reference', 'status', 'assigned_tester_id', 'due_date', 'retest_of_exception_id', 'reviewed_at')
+                ->with('tester:id,name'),
         ]);
+
+        $latestRetest = $exception->retests->first();
 
         $user = auth()->user();
 
@@ -137,6 +143,13 @@ class ExceptionController extends Controller
                 'decideExtension' => $user->can('decideExtension', $exception),
                 'acceptRisk' => $user->can('acceptRisk', $exception),
                 'comment' => $user->can('comment', $exception),
+                'requestRetest' => $user->can('requestRetest', $exception),
+                'overrideRetest' => $user->can('override exception-retest'),
+            ],
+            'retestGate' => [
+                'required' => $exception->requiresRetest(),
+                'blockReason' => $exception->status === 'Remediated' ? $exception->retestBlockReason() : null,
+                'latestPassed' => $latestRetest?->retestPassed(),
             ],
         ]);
     }
@@ -206,11 +219,31 @@ class ExceptionController extends Controller
             'verification_method' => ['required', 'string', 'max:500'],
             'closure_notes' => ['nullable', 'string', 'max:2000'],
             'closure_notes_rich' => ['nullable', 'array', new RichTextRule],
+            'retest_override_reason' => ['nullable', 'string', 'max:2000'],
         ]);
 
         $this->exceptionService->verifyAndClose($exception, $request->user(), $verification);
 
         return back()->with('success', "Exception {$exception->reference} verified and closed.");
+    }
+
+    public function requestRetest(Request $request, ControlException $exception): RedirectResponse
+    {
+        $this->authorize('requestRetest', $exception);
+
+        $validated = $request->validate([
+            'tester_id' => ['required', 'tenant_user'],
+            'due_date' => ['nullable', 'date', 'after_or_equal:today'],
+        ]);
+
+        $retest = $this->exceptionService->requestRetest(
+            $exception,
+            User::findOrFail($validated['tester_id']),
+            $request->user(),
+            $validated['due_date'] ?? null,
+        );
+
+        return back()->with('success', "Retest {$retest->reference} requested.");
     }
 
     public function failVerification(Request $request, ControlException $exception): RedirectResponse

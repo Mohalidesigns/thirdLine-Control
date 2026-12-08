@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class ControlException extends Model
@@ -154,6 +155,50 @@ class ControlException extends Model
     public function openEscalations(): HasMany
     {
         return $this->escalations()->whereIn('status', ExceptionEscalation::OPEN_STATUSES);
+    }
+
+    /** IC-DM-05: retests raised to validate this exception's remediation. */
+    public function retests(): HasMany
+    {
+        return $this->hasMany(TestInstance::class, 'retest_of_exception_id');
+    }
+
+    public function latestRetest(): HasOne
+    {
+        return $this->hasOne(TestInstance::class, 'retest_of_exception_id')->latestOfMany();
+    }
+
+    /** A control-linked exception can only be closed once a retest passes. */
+    public function requiresRetest(): bool
+    {
+        return $this->control_id !== null;
+    }
+
+    /**
+     * Why Verified-Closed is blocked by the retest gate, or null when the
+     * latest linked retest has passed (or none is required).
+     */
+    public function retestBlockReason(): ?string
+    {
+        if (! $this->requiresRetest()) {
+            return null;
+        }
+
+        $retest = $this->retests()->withoutGlobalScopes()->latest('id')->first();
+
+        if ($retest === null) {
+            return 'A retest must pass before this exception can be verified and closed. Request a retest first.';
+        }
+
+        if (! $retest->isLocked()) {
+            return "Retest {$retest->reference} is {$retest->status}. It must be reviewed and pass before closure.";
+        }
+
+        if (! $retest->retestPassed()) {
+            return "Retest {$retest->reference} did not pass. Remediate again and request a new retest.";
+        }
+
+        return null;
     }
 
     public function isOpen(): bool
