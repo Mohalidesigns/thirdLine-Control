@@ -14,6 +14,7 @@ use App\Rules\RichTextRule;
 use App\Services\ExceptionService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -34,6 +35,7 @@ class ExceptionController extends Controller
                 ->orWhere('title', 'like', "%{$s}%")))
             ->when($request->status, fn ($q, $s) => $s === 'open' ? $q->open() : $q->where('status', $s))
             ->when($request->severity, fn ($q, $s) => $q->where('severity', $s))
+            ->when($request->deficiency_classification, fn ($q, $c) => $q->where('deficiency_classification', $c))
             ->when($request->unit_id, fn ($q, $u) => $q->where('unit_id', $u))
             // FR-10.6 (DEF-015): period, process, control owner and risk.
             ->when($request->owner_id, fn ($q, $o) => $q->where('owner_id', $o))
@@ -56,9 +58,10 @@ class ExceptionController extends Controller
 
         return Inertia::render('Exceptions/Index', [
             'exceptions' => $query->orderByDesc('date_raised')->paginate(15)->withQueryString(),
-            'filters' => $request->only(['search', 'status', 'severity', 'unit_id', 'owner_id', 'process_id', 'risk_id', 'period', 'overdue', 'view']),
+            'filters' => $request->only(['search', 'status', 'severity', 'deficiency_classification', 'unit_id', 'owner_id', 'process_id', 'risk_id', 'period', 'overdue', 'view']),
             'statuses' => ControlException::STATUSES,
             'severities' => ControlException::SEVERITIES,
+            'classifications' => ControlException::deficiencyClassificationOptions(),
             'units' => OrganisationUnit::orderBy('name')->get(['id', 'name']),
         ]);
     }
@@ -68,10 +71,11 @@ class ExceptionController extends Controller
         $this->authorize('create', ControlException::class);
 
         return Inertia::render('Exceptions/Create', [
-            'controls' => Control::where('is_template', false)->orderBy('control_ref')->get(['id', 'control_ref', 'title', 'owner_id', 'unit_id']),
+            'controls' => Control::where('is_template', false)->orderBy('control_ref')->get(['id', 'control_ref', 'title', 'owner_id', 'unit_id', 'is_key_control']),
             'users' => User::tenantPicker()->get(['id', 'name']),
             'units' => OrganisationUnit::orderBy('name')->get(['id', 'name']),
             'severities' => ControlException::SEVERITIES,
+            'classifications' => ControlException::deficiencyClassificationOptions(),
         ]);
     }
 
@@ -101,7 +105,7 @@ class ExceptionController extends Controller
         $this->authorize('view', $exception);
 
         $exception->load([
-            'control:id,control_ref,title,owner_id', 'risk:id,code,title', 'owner:id,name',
+            'control:id,control_ref,title,owner_id,is_key_control', 'risk:id,code,title', 'owner:id,name',
             'responsibleParty:id,name', 'unit:id,name', 'raisedBy:id,name', 'verifier:id,name',
             'activities.actor:id,name', 'compensatingControls.owner:id,name',
             'escalationEvents.recipient:id,name', 'recurrenceOf:id,reference',
@@ -123,6 +127,7 @@ class ExceptionController extends Controller
             'users' => User::tenantPicker()->get(['id', 'name']),
             'units' => OrganisationUnit::orderBy('name')->get(['id', 'name']),
             'processes' => BusinessProcess::orderBy('name')->get(['id', 'name']),
+            'classifications' => ControlException::deficiencyClassificationOptions(),
             'can' => [
                 'update' => $user->can('update', $exception),
                 'escalate' => $user->can('issue', ExceptionEscalation::class),
@@ -134,6 +139,23 @@ class ExceptionController extends Controller
                 'comment' => $user->can('comment', $exception),
             ],
         ]);
+    }
+
+    /**
+     * IC-DM-02: set or change the ICFR deficiency classification. The
+     * Auditable trait writes the before/after to the audit trail.
+     */
+    public function classify(Request $request, ControlException $exception): RedirectResponse
+    {
+        $this->authorize('update', $exception);
+
+        $validated = $request->validate([
+            'deficiency_classification' => ['nullable', Rule::in(array_keys(ControlException::DEFICIENCY_CLASSIFICATIONS))],
+        ]);
+
+        $exception->update(['deficiency_classification' => $validated['deficiency_classification'] ?? null]);
+
+        return back()->with('success', 'Deficiency classification saved.');
     }
 
     public function assign(Request $request, ControlException $exception): RedirectResponse

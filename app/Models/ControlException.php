@@ -23,11 +23,21 @@ class ControlException extends Model
 
     public const OPEN_STATUSES = ['Open', 'Assigned', 'In Progress', 'Remediated'];
 
+    /**
+     * IC-DM-02: ICFR deficiency classification, kept beside severity.
+     * Severity says how bad; the classification is the reporting grade.
+     */
+    public const DEFICIENCY_CLASSIFICATIONS = [
+        'control_deficiency' => 'Control deficiency',
+        'significant_deficiency' => 'Significant deficiency',
+        'material_weakness' => 'Material weakness',
+    ];
+
     protected $table = 'control_exceptions';
 
     protected $fillable = [
         'tenant_id', 'reference', 'source_type', 'source_id', 'external_ref', 'control_id', 'risk_id',
-        'check_result_id', 'title', 'description', 'root_cause', 'severity',
+        'check_result_id', 'title', 'description', 'root_cause', 'severity', 'deficiency_classification',
         'owner_id', 'responsible_party_id', 'unit_id', 'raised_by',
         'date_raised', 'target_closure_date', 'status', 'remediation_plan',
         'remediated_at', 'remediated_by', 'verification_method', 'verified_by',
@@ -155,6 +165,30 @@ class ControlException extends Model
             ->first();
 
         return $latest?->activity_type === 'Extension Request' ? $latest : null;
+    }
+
+    /**
+     * A starting suggestion only — the user's choice always wins. Critical
+     * on a key control points at a material weakness; Critical elsewhere or
+     * High on a key control at a significant deficiency; the rest at a
+     * control deficiency.
+     */
+    public static function suggestDeficiencyClassification(?string $severity, bool $keyControl = false): ?string
+    {
+        return match (true) {
+            $severity === null => null,
+            $severity === 'Critical' && $keyControl => 'material_weakness',
+            $severity === 'Critical', $severity === 'High' && $keyControl => 'significant_deficiency',
+            default => 'control_deficiency',
+        };
+    }
+
+    public static function deficiencyClassificationOptions(): array
+    {
+        return collect(self::DEFICIENCY_CLASSIFICATIONS)
+            ->map(fn ($label, $value) => ['value' => $value, 'label' => $label])
+            ->values()
+            ->all();
     }
 
     public function scopeOpen(Builder $query): Builder

@@ -9,7 +9,7 @@ import { formatDate } from '@/utils';
 import { Head, Link, router, usePage } from '@inertiajs/react';
 import { Plus } from 'lucide-react';
 
-export default function Index({ exceptions, filters = {}, statuses = [], severities = [], units = [] }) {
+export default function Index({ exceptions, filters = {}, statuses = [], severities = [], classifications = [], units = [] }) {
     const { auth } = usePage().props;
     const canCreate = auth.permissions.includes('create exceptions');
 
@@ -45,6 +45,7 @@ export default function Index({ exceptions, filters = {}, statuses = [], severit
                     { name: 'search', type: 'search', label: 'Search' },
                     { name: 'status', type: 'select', label: 'Status', options: [{ value: 'open', label: 'All open' }, ...statuses] },
                     { name: 'severity', type: 'select', label: 'Severity', options: severities },
+                    { name: 'deficiency_classification', type: 'select', label: 'Classification', options: classifications },
                     { name: 'unit_id', type: 'select', label: 'Unit', options: units.map((u) => ({ value: u.id, label: u.name })) },
                     { name: 'overdue', type: 'checkbox', label: 'Overdue only' },
                 ]}
@@ -68,6 +69,12 @@ export default function Index({ exceptions, filters = {}, statuses = [], severit
                             ),
                         },
                         { field: 'severity', label: 'Severity', render: (row) => <SeverityBadge severity={row.severity} /> },
+                        {
+                            field: 'deficiency_classification',
+                            label: 'Classification',
+                            render: (row) => classifications.find((c) => c.value === row.deficiency_classification)?.label
+                                ?? <span className="text-gray-400">—</span>,
+                        },
                         { field: 'owner', label: 'Owner', render: (row) => row.owner?.name ?? <span className="text-gray-400">Unassigned</span> },
                         {
                             field: 'age_days',
