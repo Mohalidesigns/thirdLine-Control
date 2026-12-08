@@ -38,6 +38,9 @@ class ControlException extends Model
         // never the source of truth (the exception_escalations rows are).
         'escalation_status', 'first_escalated_at', 'last_response_at',
         'open_escalation_count', 'is_response_overdue', 'closure_type',
+        // Run-level monitoring exceptions: the rule that raised it, and how
+        // often later runs have seen the same failure while it stayed open.
+        'monitoring_rule_id', 'last_monitoring_run_id', 'last_seen_at', 'occurrence_count',
     ];
 
     /** Editor.js-backed fields — see HasRichText. */
@@ -57,6 +60,8 @@ class ControlException extends Model
         'last_response_at' => 'datetime',
         'open_escalation_count' => 'integer',
         'is_response_overdue' => 'boolean',
+        'last_seen_at' => 'datetime',
+        'occurrence_count' => 'integer',
     ];
 
     public function control(): BelongsTo

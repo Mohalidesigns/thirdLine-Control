@@ -626,6 +626,113 @@ class ContinuousMonitoringTest extends TestCase
         );
     }
 
+    private function failingRule(): MonitoringRule
+    {
+        $dataset = $this->makeDataset(array_map(fn ($i) => ['id' => "T{$i}", 'flag' => 'BAD'], range(1, 5)));
+
+        return $this->activate($this->makeRule([
+            'rule_type' => 'exception_list',
+            'control_id' => $this->control->id,
+            'dataset_ids' => [$dataset->id],
+            'auto_create_exception' => true,
+            'severity' => 'High',
+            'rule_definition' => [
+                'conditions' => [['field' => 'flag', 'operator' => 'eq', 'value' => 'BAD']],
+                'identifier_field' => 'id',
+            ],
+        ]));
+    }
+
+    public function test_a_rule_that_fails_again_updates_its_open_exception_instead_of_raising_another(): void
+    {
+        $rule = $this->failingRule();
+        $service = app(MonitoringService::class);
+
+        $first = $service->runRule($rule, 'schedule', null, false);
+        $second = $service->runRule($rule->fresh(), 'schedule', null, false);
+
+        $open = ControlException::withoutGlobalScopes()
+            ->where('monitoring_rule_id', $rule->id)
+            ->whereIn('status', ControlException::OPEN_STATUSES)
+            ->get();
+
+        $this->assertCount(1, $open, 'A second failing run must not open a second exception.');
+        $exception = $open->first();
+        $this->assertSame($first->id, $exception->source_id, 'The original exception is kept.');
+        $this->assertSame($second->id, $exception->last_monitoring_run_id);
+        $this->assertSame(2, $exception->occurrence_count);
+        $this->assertNotNull($exception->last_seen_at);
+        $this->assertSame(
+            10,
+            MonitoringFinding::withoutGlobalScopes()->where('exception_id', $exception->id)->count(),
+            'Both runs\' findings point at the one exception.',
+        );
+
+        // Once it is closed, a fresh failure raises a new one.
+        $exception->update(['status' => 'Verified-Closed', 'closure_type' => 'Remediated']);
+        $service->runRule($rule->fresh(), 'schedule', null, false);
+
+        $this->assertSame(1, ControlException::withoutGlobalScopes()
+            ->where('monitoring_rule_id', $rule->id)
+            ->whereIn('status', ControlException::OPEN_STATUSES)
+            ->count());
+        $this->assertSame(2, ControlException::withoutGlobalScopes()->where('monitoring_rule_id', $rule->id)->count());
+    }
+
+    public function test_the_duplicate_cleanup_is_a_dry_run_until_applied_and_keeps_the_oldest(): void
+    {
+        $rule = $this->failingRule();
+        $service = app(MonitoringService::class);
+        $service->runRule($rule, 'schedule', null, false);
+
+        // Recreate the old behaviour: two more copies raised by later runs.
+        $original = ControlException::withoutGlobalScopes()->where('monitoring_rule_id', $rule->id)->sole();
+        foreach (range(1, 2) as $i) {
+            $run = $service->runRule($rule->fresh(), 'schedule', null, false);
+            $copy = $original->replicate(['reference']);
+            $copy->fill([
+                'reference' => ControlException::nextReference('EXC'),
+                'source_id' => $run->id,
+                'last_monitoring_run_id' => $run->id,
+                'occurrence_count' => 1,
+            ])->save();
+            MonitoringFinding::withoutGlobalScopes()->where('run_id', $run->id)->update(['exception_id' => $copy->id]);
+        }
+
+        $openCount = fn () => ControlException::withoutGlobalScopes()
+            ->where('monitoring_rule_id', $rule->id)
+            ->whereIn('status', ControlException::OPEN_STATUSES)
+            ->count();
+
+        $this->assertSame(3, $openCount());
+
+        $this->artisan('atheris:dedupe-monitoring-exceptions')->assertSuccessful();
+        $this->assertSame(3, $openCount(), 'The dry run changes nothing.');
+
+        $this->artisan('atheris:dedupe-monitoring-exceptions', ['--apply' => true])->assertSuccessful();
+        $this->assertSame(1, $openCount(), 'One open exception per rule and control remains.');
+
+        $kept = ControlException::withoutGlobalScopes()
+            ->where('monitoring_rule_id', $rule->id)
+            ->whereIn('status', ControlException::OPEN_STATUSES)
+            ->sole();
+        $this->assertSame($original->id, $kept->id, 'The oldest is kept.');
+        $this->assertSame(15, MonitoringFinding::withoutGlobalScopes()->where('exception_id', $kept->id)->count());
+
+        $closed = ControlException::withoutGlobalScopes()
+            ->where('monitoring_rule_id', $rule->id)
+            ->where('status', 'Verified-Closed')
+            ->get();
+        $this->assertCount(2, $closed);
+        $this->assertTrue($closed->every(fn ($e) => $e->closure_type === 'Superseded'));
+        $this->assertStringContainsString($kept->reference, (string) $closed->first()->closure_notes);
+
+        // Running it again finds nothing left to do.
+        $this->artisan('atheris:dedupe-monitoring-exceptions', ['--apply' => true])
+            ->expectsOutput('No duplicate open monitoring exceptions found.')
+            ->assertSuccessful();
+    }
+
     public function test_confirming_a_finding_raises_an_exception_and_a_false_positive_does_not(): void
     {
         $dataset = $this->makeDataset([['id' => 'T1', 'flag' => 'BAD'], ['id' => 'T2', 'flag' => 'BAD']]);

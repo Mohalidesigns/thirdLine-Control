@@ -144,11 +144,20 @@ class ExceptionService
     {
         $existing = ControlException::withoutGlobalScopes()
             ->where('source_type', 'Monitoring')
-            ->where('source_id', $run->id)
+            ->where(fn ($q) => $q->where('source_id', $run->id)->orWhere('last_monitoring_run_id', $run->id))
+            ->whereNotNull('monitoring_rule_id')
             ->first();
 
         if ($existing) {
             return $existing;
+        }
+
+        // The rule keeps failing on the same control: update the exception
+        // it already raised rather than opening another every night.
+        $open = $this->openMonitoringException($rule);
+
+        if ($open) {
+            return $this->recordMonitoringRecurrence($open, $run, $rule);
         }
 
         $template = (array) ($rule->exception_template ?? []);
@@ -160,17 +169,13 @@ class ExceptionService
             'reference' => ControlException::nextReference('EXC'),
             'source_type' => 'Monitoring',
             'source_id' => $run->id,
+            'monitoring_rule_id' => $rule->id,
+            'last_monitoring_run_id' => $run->id,
+            'last_seen_at' => now(),
+            'occurrence_count' => 1,
             'control_id' => $rule->control_id,
             'risk_id' => $control?->risks()->first()?->id,
-            'title' => mb_substr(
-                (string) ($template['title'] ?? "{$rule->name} — {$run->records_failed} exception(s) detected"),
-                0, 255,
-            ),
-            'description' => (string) ($template['description'] ?? sprintf(
-                'Monitoring run %s evaluated %d record(s) against rule %s and found %d exception(s) (%.2f%%).',
-                $run->run_ref, $run->records_evaluated, $rule->rule_ref, $run->records_failed,
-                $run->exception_rate * 100,
-            )),
+            ...$this->monitoringRunText($run, $rule),
             'severity' => $severity,
             'owner_id' => $control?->owner_id,
             'responsible_party_id' => $control?->owner_id,
@@ -180,6 +185,66 @@ class ExceptionService
             'target_closure_date' => now()->addDays($this->defaultClosureDays($severity))->toDateString(),
             'status' => $control?->owner_id ? 'Assigned' : 'Open',
         ]));
+    }
+
+    /**
+     * The open run-level exception this rule raised against its control,
+     * if any. The oldest wins, so its reference and due date stay stable.
+     */
+    public function openMonitoringException(MonitoringRule $rule): ?ControlException
+    {
+        return ControlException::withoutGlobalScopes()
+            ->where('tenant_id', $rule->tenant_id)
+            ->where('source_type', 'Monitoring')
+            ->where('monitoring_rule_id', $rule->id)
+            ->when(
+                $rule->control_id,
+                fn ($q) => $q->where('control_id', $rule->control_id),
+                fn ($q) => $q->whereNull('control_id'),
+            )
+            ->whereIn('status', ControlException::OPEN_STATUSES)
+            ->orderBy('id')
+            ->first();
+    }
+
+    /**
+     * A later run failed the same way: move the open exception on to the
+     * latest run and its finding count, without changing who owns it,
+     * when it is due, or where it is in its lifecycle.
+     */
+    private function recordMonitoringRecurrence(ControlException $exception, MonitoringRun $run, MonitoringRule $rule): ControlException
+    {
+        $exception->update([
+            ...$this->monitoringRunText($run, $rule),
+            'last_monitoring_run_id' => $run->id,
+            'last_seen_at' => now(),
+            'occurrence_count' => ((int) $exception->occurrence_count) + 1,
+        ]);
+
+        $exception->logActivity('Comment', null, null, sprintf(
+            'Monitoring run %s failed again: %d exception(s) in %d record(s). Seen on %d run(s) while open.',
+            $run->run_ref, $run->records_failed, $run->records_evaluated, $exception->occurrence_count,
+        ));
+
+        return $exception;
+    }
+
+    /** @return array{title: string, description: string} */
+    private function monitoringRunText(MonitoringRun $run, MonitoringRule $rule): array
+    {
+        $template = (array) ($rule->exception_template ?? []);
+
+        return [
+            'title' => mb_substr(
+                (string) ($template['title'] ?? "{$rule->name} — {$run->records_failed} exception(s) detected"),
+                0, 255,
+            ),
+            'description' => (string) ($template['description'] ?? sprintf(
+                'Monitoring run %s evaluated %d record(s) against rule %s and found %d exception(s) (%.2f%%).',
+                $run->run_ref, $run->records_evaluated, $rule->rule_ref, $run->records_failed,
+                $run->exception_rate * 100,
+            )),
+        ];
     }
 
     /**
