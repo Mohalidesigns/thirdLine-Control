@@ -67,6 +67,22 @@ class ExceptionClosureControlTest extends E2ETestCase
         ]);
     }
 
+    /** IC-DM-05: the authorised closure path needs a reviewed, passing retest. */
+    private function withPassingRetest(ControlException $exception): TestInstance
+    {
+        return TestInstance::withoutGlobalScopes()->create([
+            'tenant_id' => $exception->tenant_id,
+            'control_id' => $exception->control_id,
+            'reference' => TestInstance::nextReference('TST'),
+            'period_label' => 'Retest '.$exception->reference.' #1',
+            'period_start' => now()->toDateString(),
+            'period_end' => now()->toDateString(),
+            'assigned_tester_id' => $this->account('officer')->id,
+            'status' => 'Reviewed',
+            'retest_of_exception_id' => $exception->id,
+        ]);
+    }
+
     private function closePayload(): array
     {
         return [
@@ -189,6 +205,7 @@ class ExceptionClosureControlTest extends E2ETestCase
     public function test_tc_10_08_control_function_head_verifies_then_closes(): void
     {
         $exception = $this->exceptionAt('Remediated');
+        $this->withPassingRetest($exception);
         $cfh = $this->account('cfh');
 
         $this->actingAs($cfh)
@@ -371,6 +388,7 @@ class ExceptionClosureControlTest extends E2ETestCase
     public function test_tc_10_16_closure_writes_an_attributable_audit_record(): void
     {
         $exception = $this->exceptionAt('Remediated');
+        $this->withPassingRetest($exception);
         $cfh = $this->account('cfh');
 
         $before = AuditTrail::where('entity_type', ControlException::class)

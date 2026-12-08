@@ -185,6 +185,19 @@ class SegregationOfDutiesTest extends TestCase
 
         $this->assertTrue($this->secondCfh->can('close', $exception));
 
+        // IC-DM-05: closure is validated by a reviewed, passing retest.
+        TestInstance::withoutGlobalScopes()->create([
+            'tenant_id' => $this->tenant->id,
+            'control_id' => $exception->control_id,
+            'reference' => 'TST-RETEST-1',
+            'period_label' => 'Retest '.$exception->reference.' #1',
+            'period_start' => now()->toDateString(),
+            'period_end' => now()->toDateString(),
+            'assigned_tester_id' => $this->cfh->id,
+            'status' => 'Reviewed',
+            'retest_of_exception_id' => $exception->id,
+        ]);
+
         app(ExceptionService::class)->verifyAndClose($exception, $this->secondCfh, [
             'verification_method' => 'Re-performance of the control',
         ]);

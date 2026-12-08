@@ -24,6 +24,9 @@ class RolePermissionSeeder extends Seeder
             // Exceptions
             'view exceptions', 'create exceptions', 'remediate exceptions', 'close exceptions',
             'approve extensions', 'accept risk',
+            // IC-DM-05: closing an exception without a passing retest is an
+            // approve-level act — reasoned, audited, Control Function Head only.
+            'override exception-retest',
             // Compensating controls
             'view compensating-controls', 'create compensating-controls', 'approve compensating-controls',
             // Spot checks
