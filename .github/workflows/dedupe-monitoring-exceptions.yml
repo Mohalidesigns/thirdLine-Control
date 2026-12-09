@@ -1,0 +1,47 @@
+name: Dedupe monitoring exceptions (prod)
+
+# Manual, one-command maintenance run on control-prod. It runs only
+# atheris:dedupe-monitoring-exceptions, as a dry run unless "apply" is ticked.
+# The repo is public, so this log is public: the command prints only ids,
+# references and counts, never exception titles or details.
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Close the duplicates (leave unticked for a dry run)"
+        type: boolean
+        default: false
+      tenant:
+        description: "Optional tenant id to limit the run to"
+        type: string
+        required: false
+        default: ""
+
+# Never run alongside a deploy.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  dedupe:
+    name: Dedupe (self-hosted)
+    runs-on: [self-hosted, control]
+    steps:
+      - name: Run command
+        env:
+          APPLY: ${{ inputs.apply }}
+          TENANT: ${{ inputs.tenant }}
+        run: |
+          set -euo pipefail
+          cd /var/www/control
+          args=()
+          if [ "$APPLY" = "true" ]; then args+=(--apply); fi
+          if [ -n "$TENANT" ]; then
+            if ! [[ "$TENANT" =~ ^[0-9]+$ ]]; then echo "tenant must be a number"; exit 1; fi
+            args+=("--tenant=$TENANT")
+          fi
+          /usr/bin/php artisan atheris:dedupe-monitoring-exceptions --no-interaction ${args[@]+"${args[@]}"}
+          chown -R www-data:www-data storage bootstrap/cache
