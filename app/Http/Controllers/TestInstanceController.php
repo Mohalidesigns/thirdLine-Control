@@ -57,6 +57,9 @@ class TestInstanceController extends Controller
             'reviewer:id,name',
             'effectivenessRating.rater:id,name',
             'effectivenessRating.approver:id,name',
+            // IC-CT-06: a retest links back to what it validates.
+            'retestOfException:id,reference,title,status',
+            'retestOfTestInstance:id,reference,period_label',
         ]);
 
         $user = auth()->user();

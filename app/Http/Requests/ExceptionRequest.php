@@ -23,6 +23,7 @@ class ExceptionRequest extends FormRequest
             'root_cause' => ['nullable', 'string'],
             'root_cause_rich' => ['nullable', 'array', new RichTextRule],
             'severity' => ['required', Rule::in(ControlException::SEVERITIES)],
+            'deficiency_classification' => ['nullable', Rule::in(array_keys(ControlException::DEFICIENCY_CLASSIFICATIONS))],
             'control_id' => ['nullable', 'exists:controls,id'],
             'risk_id' => ['nullable', 'exists:risks,id'],
             'owner_id' => ['nullable', 'tenant_user'],

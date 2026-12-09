@@ -33,6 +33,9 @@ class TestInstance extends Model
         // assigned: see the saving hook below.
         'control_entity_id', 'frequency_id', 'period_year',
         'trigger_event', 'trigger_context',
+        // IC-DM-05 / IC-CT-06 — a retest names the exception it validates
+        // and the failed test it repeats.
+        'retest_of_exception_id', 'retest_of_test_instance_id',
     ];
 
     protected $casts = [
@@ -113,6 +116,42 @@ class TestInstance extends Model
     public function monitoringRule(): BelongsTo
     {
         return $this->belongsTo(MonitoringRule::class, 'monitoring_rule_id');
+    }
+
+    /** The exception this retest validates (IC-DM-05). */
+    public function retestOfException(): BelongsTo
+    {
+        return $this->belongsTo(ControlException::class, 'retest_of_exception_id')->withoutGlobalScopes();
+    }
+
+    /** The original failed test this retest repeats (IC-CT-06). */
+    public function retestOfTestInstance(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'retest_of_test_instance_id')->withoutGlobalScopes();
+    }
+
+    public function isRetest(): bool
+    {
+        return $this->retest_of_exception_id !== null;
+    }
+
+    /**
+     * A retest passes only once it is signed off (Reviewed or Closed),
+     * no check item failed, and any rating on it is Effective.
+     */
+    public function retestPassed(): bool
+    {
+        if (! $this->isLocked()) {
+            return false;
+        }
+
+        if ($this->checkResults()->where('result', 'Fail')->exists()) {
+            return false;
+        }
+
+        $rating = $this->effectivenessRating()->first();
+
+        return $rating === null || $rating->overall_rating === 'Effective';
     }
 
     public function isAutomated(): bool

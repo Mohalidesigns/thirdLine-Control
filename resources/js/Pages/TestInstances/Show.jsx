@@ -159,6 +159,24 @@ export default function Show({ instance, evidence = [], can = {}, checkItems = n
                     <span>
                         <span className="font-mono">{instance.reference}</span> · {instance.period_label} · due {formatDate(instance.due_date)}
                         {instance.is_overdue && <span className="ms-2 badge badge-status-overdue">Overdue</span>}
+                        {/* IC-CT-06: a retest links back to the exception it validates and the test it repeats. */}
+                        {instance.retest_of_exception && (
+                            <span className="ms-2">
+                                · Retest of{' '}
+                                <Link href={route('exceptions.show', instance.retest_of_exception.id)} className="font-mono text-[var(--color-primary)] hover:underline">
+                                    {instance.retest_of_exception.reference}
+                                </Link>
+                                {instance.retest_of_test_instance && (
+                                    <>
+                                        {' '}(original test{' '}
+                                        <Link href={route('test-instances.show', instance.retest_of_test_instance.id)} className="font-mono text-[var(--color-primary)] hover:underline">
+                                            {instance.retest_of_test_instance.reference}
+                                        </Link>
+                                        )
+                                    </>
+                                )}
+                            </span>
+                        )}
                     </span>
                 }
                 breadcrumbs={[{ label: 'Control Testing', href: route('test-instances.index') }, { label: instance.reference }]}

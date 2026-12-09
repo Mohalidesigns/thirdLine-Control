@@ -144,11 +144,20 @@ class ExceptionService
     {
         $existing = ControlException::withoutGlobalScopes()
             ->where('source_type', 'Monitoring')
-            ->where('source_id', $run->id)
+            ->where(fn ($q) => $q->where('source_id', $run->id)->orWhere('last_monitoring_run_id', $run->id))
+            ->whereNotNull('monitoring_rule_id')
             ->first();
 
         if ($existing) {
             return $existing;
+        }
+
+        // The rule keeps failing on the same control: update the exception
+        // it already raised rather than opening another every night.
+        $open = $this->openMonitoringException($rule);
+
+        if ($open) {
+            return $this->recordMonitoringRecurrence($open, $run, $rule);
         }
 
         $template = (array) ($rule->exception_template ?? []);
@@ -160,17 +169,13 @@ class ExceptionService
             'reference' => ControlException::nextReference('EXC'),
             'source_type' => 'Monitoring',
             'source_id' => $run->id,
+            'monitoring_rule_id' => $rule->id,
+            'last_monitoring_run_id' => $run->id,
+            'last_seen_at' => now(),
+            'occurrence_count' => 1,
             'control_id' => $rule->control_id,
             'risk_id' => $control?->risks()->first()?->id,
-            'title' => mb_substr(
-                (string) ($template['title'] ?? "{$rule->name} — {$run->records_failed} exception(s) detected"),
-                0, 255,
-            ),
-            'description' => (string) ($template['description'] ?? sprintf(
-                'Monitoring run %s evaluated %d record(s) against rule %s and found %d exception(s) (%.2f%%).',
-                $run->run_ref, $run->records_evaluated, $rule->rule_ref, $run->records_failed,
-                $run->exception_rate * 100,
-            )),
+            ...$this->monitoringRunText($run, $rule),
             'severity' => $severity,
             'owner_id' => $control?->owner_id,
             'responsible_party_id' => $control?->owner_id,
@@ -180,6 +185,66 @@ class ExceptionService
             'target_closure_date' => now()->addDays($this->defaultClosureDays($severity))->toDateString(),
             'status' => $control?->owner_id ? 'Assigned' : 'Open',
         ]));
+    }
+
+    /**
+     * The open run-level exception this rule raised against its control,
+     * if any. The oldest wins, so its reference and due date stay stable.
+     */
+    public function openMonitoringException(MonitoringRule $rule): ?ControlException
+    {
+        return ControlException::withoutGlobalScopes()
+            ->where('tenant_id', $rule->tenant_id)
+            ->where('source_type', 'Monitoring')
+            ->where('monitoring_rule_id', $rule->id)
+            ->when(
+                $rule->control_id,
+                fn ($q) => $q->where('control_id', $rule->control_id),
+                fn ($q) => $q->whereNull('control_id'),
+            )
+            ->whereIn('status', ControlException::OPEN_STATUSES)
+            ->orderBy('id')
+            ->first();
+    }
+
+    /**
+     * A later run failed the same way: move the open exception on to the
+     * latest run and its finding count, without changing who owns it,
+     * when it is due, or where it is in its lifecycle.
+     */
+    private function recordMonitoringRecurrence(ControlException $exception, MonitoringRun $run, MonitoringRule $rule): ControlException
+    {
+        $exception->update([
+            ...$this->monitoringRunText($run, $rule),
+            'last_monitoring_run_id' => $run->id,
+            'last_seen_at' => now(),
+            'occurrence_count' => ((int) $exception->occurrence_count) + 1,
+        ]);
+
+        $exception->logActivity('Comment', null, null, sprintf(
+            'Monitoring run %s failed again: %d exception(s) in %d record(s). Seen on %d run(s) while open.',
+            $run->run_ref, $run->records_failed, $run->records_evaluated, $exception->occurrence_count,
+        ));
+
+        return $exception;
+    }
+
+    /** @return array{title: string, description: string} */
+    private function monitoringRunText(MonitoringRun $run, MonitoringRule $rule): array
+    {
+        $template = (array) ($rule->exception_template ?? []);
+
+        return [
+            'title' => mb_substr(
+                (string) ($template['title'] ?? "{$rule->name} — {$run->records_failed} exception(s) detected"),
+                0, 255,
+            ),
+            'description' => (string) ($template['description'] ?? sprintf(
+                'Monitoring run %s evaluated %d record(s) against rule %s and found %d exception(s) (%.2f%%).',
+                $run->run_ref, $run->records_evaluated, $rule->rule_ref, $run->records_failed,
+                $run->exception_rate * 100,
+            )),
+        ];
     }
 
     /**
@@ -486,6 +551,27 @@ class ExceptionService
         // control lapse can be — the error names the open escalations.
         app(ExceptionEscalationService::class)->assertClosable($exception);
 
+        // IC-DM-05: closure is validated by a passing retest. The only way
+        // round it is an explicit, reasoned override by a holder of
+        // 'override exception-retest', and that reason goes on the record.
+        $retestOverride = null;
+
+        if ($blocked = $exception->retestBlockReason()) {
+            $overrideReason = trim((string) ($verification['retest_override_reason'] ?? ''));
+
+            if ($overrideReason === '') {
+                throw ValidationException::withMessages(['closure' => $blocked]);
+            }
+
+            if (! $verifier->can('override exception-retest')) {
+                throw ValidationException::withMessages([
+                    'retest_override_reason' => 'You do not have permission to close an exception without a passing retest.',
+                ]);
+            }
+
+            $retestOverride = ['reason' => $overrideReason, 'blocked_by' => $blocked];
+        }
+
         $this->transition($exception, 'Verified-Closed', [
             'verification_method' => $verification['verification_method'],
             'verified_by' => $verifier->id,
@@ -497,6 +583,16 @@ class ExceptionService
         ]);
 
         $exception->logActivity('Verification', 'Remediated', 'Verified-Closed', $verification['verification_method']);
+
+        if ($retestOverride) {
+            $exception->logActivity('Verification', null, null, 'Closed without a passing retest (override): '.$retestOverride['reason']);
+            $exception->auditAction('retest_override', null, [
+                'reason' => $retestOverride['reason'],
+                'blocked_by' => $retestOverride['blocked_by'],
+                'overridden_by' => $verifier->id,
+                'overridden_by_name' => $verifier->name,
+            ]);
+        }
 
         // Closure is restricted to the control function, so every closure
         // event is high-value evidence: name the verifier in the record
@@ -515,6 +611,72 @@ class ExceptionService
         );
 
         return $exception;
+    }
+
+    /**
+     * IC-DM-05 / IC-CT-06: raise a retest of the failed control for a
+     * Remediated exception. The retest is an ad hoc test instance on the
+     * same control and entity, linked to the exception and to the test
+     * that originally failed.
+     */
+    public function requestRetest(ControlException $exception, User $tester, User $actor, ?string $dueDate = null): TestInstance
+    {
+        if ($exception->status !== 'Remediated') {
+            throw ValidationException::withMessages(['retest' => 'A retest can only be requested once the exception is Remediated.']);
+        }
+
+        $control = $exception->control;
+
+        if ($control === null) {
+            throw ValidationException::withMessages(['retest' => 'This exception is not linked to a control, so there is nothing to retest.']);
+        }
+
+        $open = $exception->retests()->withoutGlobalScopes()
+            ->whereNotIn('status', ['Reviewed', 'Closed'])
+            ->first();
+
+        if ($open) {
+            throw ValidationException::withMessages(['retest' => "Retest {$open->reference} is still {$open->status}."]);
+        }
+
+        // SoD: whoever fixed the lapse does not test their own fix.
+        if (in_array($tester->id, array_filter([$exception->owner_id, $exception->responsible_party_id, $exception->remediated_by]), true)) {
+            throw ValidationException::withMessages(['tester_id' => 'The owner or remediator of an exception cannot perform its retest.']);
+        }
+
+        $original = $exception->source_type === 'Test'
+            ? TestInstance::withoutGlobalScopes()->find($exception->source_id)
+            : null;
+
+        $script = $control->testScripts()->where('status', 'Active')->orderByDesc('version_no')->first();
+        $attempt = $exception->retests()->withoutGlobalScopes()->count() + 1;
+
+        $retest = TestInstance::create([
+            'tenant_id' => $exception->tenant_id,
+            'control_id' => $control->id,
+            'control_entity_id' => $original?->control_entity_id,
+            'test_script_id' => $original?->test_script_id ?? $script?->id,
+            'reference' => TestInstance::nextReference('TST'),
+            'period_label' => "Retest {$exception->reference} #{$attempt}",
+            'period_start' => now()->toDateString(),
+            'period_end' => now()->toDateString(),
+            'due_date' => $dueDate ?? now()->addDays(14)->toDateString(),
+            'assigned_tester_id' => $tester->id,
+            'status' => 'Scheduled',
+            'is_ad_hoc' => true,
+            'retest_of_exception_id' => $exception->id,
+            'retest_of_test_instance_id' => $original?->id,
+        ]);
+
+        $exception->logActivity('Verification', null, $retest->reference, "Retest {$retest->reference} requested, assigned to {$tester->name}.");
+        $exception->auditAction('retest_requested', null, [
+            'retest_id' => $retest->id,
+            'retest_reference' => $retest->reference,
+            'tester_id' => $tester->id,
+            'requested_by' => $actor->id,
+        ]);
+
+        return $retest;
     }
 
     /** Failed verification sends the exception back and resumes escalation (FR-8.8). */

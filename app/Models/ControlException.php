@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class ControlException extends Model
@@ -23,11 +24,21 @@ class ControlException extends Model
 
     public const OPEN_STATUSES = ['Open', 'Assigned', 'In Progress', 'Remediated'];
 
+    /**
+     * IC-DM-02: ICFR deficiency classification, kept beside severity.
+     * Severity says how bad; the classification is the reporting grade.
+     */
+    public const DEFICIENCY_CLASSIFICATIONS = [
+        'control_deficiency' => 'Control deficiency',
+        'significant_deficiency' => 'Significant deficiency',
+        'material_weakness' => 'Material weakness',
+    ];
+
     protected $table = 'control_exceptions';
 
     protected $fillable = [
         'tenant_id', 'reference', 'source_type', 'source_id', 'external_ref', 'control_id', 'risk_id',
-        'check_result_id', 'title', 'description', 'root_cause', 'severity',
+        'check_result_id', 'title', 'description', 'root_cause', 'severity', 'deficiency_classification',
         'owner_id', 'responsible_party_id', 'unit_id', 'raised_by',
         'date_raised', 'target_closure_date', 'status', 'remediation_plan',
         'remediated_at', 'remediated_by', 'verification_method', 'verified_by',
@@ -38,6 +49,9 @@ class ControlException extends Model
         // never the source of truth (the exception_escalations rows are).
         'escalation_status', 'first_escalated_at', 'last_response_at',
         'open_escalation_count', 'is_response_overdue', 'closure_type',
+        // Run-level monitoring exceptions: the rule that raised it, and how
+        // often later runs have seen the same failure while it stayed open.
+        'monitoring_rule_id', 'last_monitoring_run_id', 'last_seen_at', 'occurrence_count',
     ];
 
     /** Editor.js-backed fields — see HasRichText. */
@@ -57,6 +71,8 @@ class ControlException extends Model
         'last_response_at' => 'datetime',
         'open_escalation_count' => 'integer',
         'is_response_overdue' => 'boolean',
+        'last_seen_at' => 'datetime',
+        'occurrence_count' => 'integer',
     ];
 
     public function control(): BelongsTo
@@ -141,6 +157,50 @@ class ControlException extends Model
         return $this->escalations()->whereIn('status', ExceptionEscalation::OPEN_STATUSES);
     }
 
+    /** IC-DM-05: retests raised to validate this exception's remediation. */
+    public function retests(): HasMany
+    {
+        return $this->hasMany(TestInstance::class, 'retest_of_exception_id');
+    }
+
+    public function latestRetest(): HasOne
+    {
+        return $this->hasOne(TestInstance::class, 'retest_of_exception_id')->latestOfMany();
+    }
+
+    /** A control-linked exception can only be closed once a retest passes. */
+    public function requiresRetest(): bool
+    {
+        return $this->control_id !== null;
+    }
+
+    /**
+     * Why Verified-Closed is blocked by the retest gate, or null when the
+     * latest linked retest has passed (or none is required).
+     */
+    public function retestBlockReason(): ?string
+    {
+        if (! $this->requiresRetest()) {
+            return null;
+        }
+
+        $retest = $this->retests()->withoutGlobalScopes()->latest('id')->first();
+
+        if ($retest === null) {
+            return 'A retest must pass before this exception can be verified and closed. Request a retest first.';
+        }
+
+        if (! $retest->isLocked()) {
+            return "Retest {$retest->reference} is {$retest->status}. It must be reviewed and pass before closure.";
+        }
+
+        if (! $retest->retestPassed()) {
+            return "Retest {$retest->reference} did not pass. Remediate again and request a new retest.";
+        }
+
+        return null;
+    }
+
     public function isOpen(): bool
     {
         return in_array($this->status, self::OPEN_STATUSES, true);
@@ -155,6 +215,30 @@ class ControlException extends Model
             ->first();
 
         return $latest?->activity_type === 'Extension Request' ? $latest : null;
+    }
+
+    /**
+     * A starting suggestion only — the user's choice always wins. Critical
+     * on a key control points at a material weakness; Critical elsewhere or
+     * High on a key control at a significant deficiency; the rest at a
+     * control deficiency.
+     */
+    public static function suggestDeficiencyClassification(?string $severity, bool $keyControl = false): ?string
+    {
+        return match (true) {
+            $severity === null => null,
+            $severity === 'Critical' && $keyControl => 'material_weakness',
+            $severity === 'Critical', $severity === 'High' && $keyControl => 'significant_deficiency',
+            default => 'control_deficiency',
+        };
+    }
+
+    public static function deficiencyClassificationOptions(): array
+    {
+        return collect(self::DEFICIENCY_CLASSIFICATIONS)
+            ->map(fn ($label, $value) => ['value' => $value, 'label' => $label])
+            ->values()
+            ->all();
     }
 
     public function scopeOpen(Builder $query): Builder

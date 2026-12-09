@@ -575,10 +575,12 @@ Route::middleware('auth')->group(function () {
     Route::resource('exceptions', ExceptionController::class)
         ->only(['index', 'create', 'store', 'show'])
         ->parameters(['exceptions' => 'exception']);
+    Route::patch('exceptions/{exception}/classification', [ExceptionController::class, 'classify'])->name('exceptions.classify');
     Route::post('exceptions/{exception}/assign', [ExceptionController::class, 'assign'])->name('exceptions.assign');
     Route::post('exceptions/{exception}/in-progress', [ExceptionController::class, 'markInProgress'])->name('exceptions.in-progress');
     Route::post('exceptions/{exception}/remediated', [ExceptionController::class, 'markRemediated'])->name('exceptions.remediated');
     Route::post('exceptions/{exception}/close', [ExceptionController::class, 'close'])->name('exceptions.close');
+    Route::post('exceptions/{exception}/request-retest', [ExceptionController::class, 'requestRetest'])->name('exceptions.request-retest');
     Route::post('exceptions/{exception}/fail-verification', [ExceptionController::class, 'failVerification'])->name('exceptions.fail-verification');
     Route::post('exceptions/{exception}/request-extension', [ExceptionController::class, 'requestExtension'])->name('exceptions.request-extension');
     Route::post('exceptions/{exception}/decide-extension', [ExceptionController::class, 'decideExtension'])->name('exceptions.decide-extension');

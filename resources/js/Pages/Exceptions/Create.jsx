@@ -7,10 +7,12 @@ import SelectInput from '@/Components/SelectInput';
 import RichTextEditor from '@/Components/RichTextEditor';
 import TextInput from '@/Components/TextInput';
 import AuthenticatedLayout from '@/Layouts/AuthenticatedLayout';
+import { suggestClassification } from '@/Components/DeficiencyClassification';
 import { Head, useForm } from '@inertiajs/react';
 import useUnsavedChanges from '@/hooks/useUnsavedChanges';
+import { useState } from 'react';
 
-export default function Create({ controls = [], users = [], units = [], severities = [] }) {
+export default function Create({ controls = [], users = [], units = [], severities = [], classifications = [] }) {
     const { data, setData, post, processing, errors, isDirty } = useForm({
         title: '',
         description: '',
@@ -18,6 +20,7 @@ export default function Create({ controls = [], users = [], units = [], severiti
         root_cause: '',
         root_cause_rich: null,
         severity: 'Medium',
+        deficiency_classification: 'control_deficiency',
         control_id: '',
         owner_id: '',
         responsible_party_id: '',
@@ -27,9 +30,17 @@ export default function Create({ controls = [], users = [], units = [], severiti
 
     useUnsavedChanges(isDirty, !processing);
 
+    // IC-DM-02: follow the severity/key-control suggestion until the user
+    // picks a classification themselves; after that their choice wins.
+    const [classificationTouched, setClassificationTouched] = useState(false);
+    const isKey = (controlId) => !!controls.find((c) => String(c.id) === String(controlId))?.is_key_control;
+    const withSuggestion = (next) => (classificationTouched
+        ? next
+        : { ...next, deficiency_classification: suggestClassification(next.severity, isKey(next.control_id)) });
+
     const onControlChange = (controlId) => {
         const control = controls.find((c) => String(c.id) === String(controlId));
-        setData((prev) => ({
+        setData((prev) => withSuggestion({
             ...prev,
             control_id: controlId,
             owner_id: control?.owner_id ?? prev.owner_id,
@@ -82,9 +93,21 @@ export default function Create({ controls = [], users = [], units = [], severiti
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             <div>
                                 <InputLabel value="Severity" required />
-                                <SelectInput value={data.severity} onChange={(e) => setData('severity', e.target.value)}>
+                                <SelectInput value={data.severity} onChange={(e) => { const v = e.target.value; setData((prev) => withSuggestion({ ...prev, severity: v })); }}>
                                     {severities.map((s) => <option key={s} value={s}>{s}</option>)}
                                 </SelectInput>
+                            </div>
+                            <div>
+                                <InputLabel value="Deficiency classification" />
+                                <SelectInput
+                                    value={data.deficiency_classification}
+                                    onChange={(e) => { setClassificationTouched(true); setData('deficiency_classification', e.target.value); }}
+                                >
+                                    <option value="">Not classified</option>
+                                    {classifications.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                                </SelectInput>
+                                <p className="mt-1 text-xs text-gray-500">ICFR grade. Suggested from severity and key control; you can change it.</p>
+                                <InputError message={errors.deficiency_classification} className="mt-1" />
                             </div>
                             <div>
                                 <InputLabel value="Target closure date" required />
